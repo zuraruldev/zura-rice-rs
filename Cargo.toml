@@ -13,7 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 chrono = "0.4"
 serde = {version="1", features=["derive"]}
 toml = "1"
-tokio = {version="1", features=["time", "sync", "rt-multi-thread", "signal", "macros"]}
+tokio = { version = "1", features = ["time", "sync", "rt-multi-thread", "signal", "macros", "net", "io-util", "process"] }
 wayland-client = "0.31"
 rustix = {version="1", features=["time"]}
 

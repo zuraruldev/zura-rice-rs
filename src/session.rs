@@ -1,4 +1,23 @@
-use std::{env, os::unix::fs::FileTypeExt, path::Path};
+use std::{
+    env, fs,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+
+pub fn current_uid() -> Result<u32, String> {
+    fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .map_err(|e| format!("failed to read process uid: {e}"))
+}
+
+pub fn verify_private_dir(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("directory check failed: {e}"))?;
+    let uid = current_uid()?;
+    if !meta.file_type().is_dir() || meta.uid() != uid || (meta.mode() & 0o077) != 0 {
+        return Err("expected a private 0700 directory owned by current user".into());
+    }
+    Ok(())
+}
 use wayland_client::{
     Connection, Dispatch, QueueHandle, globals::registry_queue_init, protocol::wl_registry,
 };
@@ -40,7 +59,7 @@ impl Session {
         }
         Ok(Self)
     }
-    pub fn preflight() -> Result<(), Box<dyn std::error::Error>> {
+    pub fn preflight_runtime() -> Result<PathBuf, Box<dyn std::error::Error>> {
         let env = SessionEnv {
             runtime: env::var("XDG_RUNTIME_DIR")?,
             display: env::var("WAYLAND_DISPLAY")?,
@@ -59,6 +78,11 @@ impl Session {
             .any(|key| env::var_os(key).is_some()),
         };
         Self::validate(&env)?;
+        verify_private_dir(Path::new(&env.runtime))?;
+        let host_meta = fs::symlink_metadata(&env.host_runtime)?;
+        if !host_meta.file_type().is_dir() || host_meta.uid() != current_uid()? {
+            return Err("unsafe host runtime directory".into());
+        }
         let runtime = Path::new(&env.runtime).canonicalize()?;
         let display = runtime.join(&env.display);
         let host = Path::new(&env.host_runtime).canonicalize()?;
@@ -83,6 +107,10 @@ impl Session {
         {
             return Err("expected a private socket".into());
         }
+        Ok(runtime)
+    }
+    pub fn preflight() -> Result<(), Box<dyn std::error::Error>> {
+        let _runtime = Self::preflight_runtime()?;
         let conn = Connection::connect_to_env()?;
         let (globals, _) = registry_queue_init::<Session>(&conn)?;
         for required in ["zwlr_layer_shell_v1", "wp_viewporter"] {

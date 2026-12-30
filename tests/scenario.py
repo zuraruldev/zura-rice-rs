@@ -223,6 +223,14 @@ def main():
         if sys.argv[1] == 'reconnect':
             reconnect()
             return
+        if sys.argv[1] == 'overlays':
+            from overlays_scenario import run_overlays
+            run_overlays()
+            return
+        if sys.argv[1] == 'overlays-bench':
+            from overlays_scenario import run_overlays_bench
+            run_overlays_bench()
+            return
         with child_process([sys.executable, 'tests/fixture.py']) as peer:
             exercise(peer)
 

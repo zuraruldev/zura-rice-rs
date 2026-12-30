@@ -1,5 +1,11 @@
+pub mod actions;
 pub mod clock;
 pub mod config;
+pub mod ipc;
+pub mod notifications;
+pub mod osd;
+pub mod search;
 pub mod session;
+pub mod theme;
 pub mod tray;
 pub mod wallpaper;

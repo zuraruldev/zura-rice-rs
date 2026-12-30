@@ -1,2 +1,5 @@
 clock_position = [312, 504]
 # wallpaper = "/absolute/path/to/wallpaper.png"
+# emoji_file = "/absolute/path/to/emojis.txt"
+# snip_command = ["grim", "-g", "0,0 100x100", "/tmp/out.png"]
+# color_picker_command = ["hyprpicker", "-a", "-n"]

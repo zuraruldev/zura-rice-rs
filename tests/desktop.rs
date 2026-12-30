@@ -57,3 +57,20 @@ fn reload_errors_name_the_invalid_field_not_the_private_value() {
 fn rejects_oversized_inputs_before_parsing() {
     assert!(Config::parse(&" ".repeat(65537)).is_err());
 }
+#[test]
+fn validates_custom_capture_commands_and_emoji_path() {
+    assert!(Config::parse("snip_command = ['/usr/bin/grim']").is_ok());
+    assert!(Config::parse("snip_command = ['grim', '-g', '0,0 10x10']").is_ok());
+    for bad in [
+        "snip_command = []",
+        "snip_command = ['']",
+        "snip_command = [' grim ']",
+        "snip_command = ['./evil']",
+        "snip_command = ['sub/tool']",
+        "snip_command = ['..']",
+        r#"color_picker_command = ["foo\u0000bar"]"#,
+        "emoji_file = 'relative.txt'",
+    ] {
+        assert!(Config::parse(bad).is_err(), "expected err for {bad}");
+    }
+}

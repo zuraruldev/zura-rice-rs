@@ -32,7 +32,7 @@ def wait_owned_group(child):
     return child.wait()
 
 
-def private_env(root, runtime):
+def private_env(root, runtime, mode='smoke'):
     for folder in ('config', 'cache', 'data', 'home'):
         (runtime / folder).mkdir(mode=0o700)
     env = {
@@ -47,16 +47,22 @@ def private_env(root, runtime):
         'ZURA_BINARY': os.environ.get('ZURA_BINARY', str(root / 'target/release/zura-rice-rs')),
         'LLVM_PROFILE_FILE': os.environ.get('LLVM_PROFILE_FILE', str(root / 'target/%p.profraw')),
     }
+    lines = []
     if wallpaper := os.environ.get('ZURA_WALLPAPER'):
         source = Path(wallpaper)
         if not source.is_absolute() or not source.is_file():
             raise ValueError('ZURA_WALLPAPER must be an absolute path to a local file')
-        config_dir = runtime / 'config/zura-rice-rs'
-        config_dir.mkdir(mode=0o700)
         link = runtime / 'home' / ('background' + source.suffix)
         link.symlink_to(source)
-        config = 'wallpaper = ' + json.dumps(str(link), ensure_ascii=False) + '\n'
-        (config_dir / 'config.toml').write_text(config, encoding='utf-8')
+        lines.append('wallpaper = ' + json.dumps(str(link), ensure_ascii=False))
+    if mode in ('overlays', 'overlays-bench'):
+        probe = str(root / 'tests/capture_probe.py')
+        lines.append('snip_command = ' + json.dumps(['/usr/bin/python3', probe, 'snip']))
+        lines.append('color_picker_command = ' + json.dumps(['/usr/bin/python3', probe, 'picker']))
+    if lines:
+        config_dir = runtime / 'config/zura-rice-rs'
+        config_dir.mkdir(mode=0o700)
+        (config_dir / 'config.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return env
 
 
@@ -65,12 +71,12 @@ def interrupted(_signum, _frame):
 
 
 def run(mode):
-    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect'):
+    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect', 'overlays', 'overlays-bench'):
         raise ValueError('unknown test scenario')
     root = Path(__file__).resolve().parents[1]
     (root / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='zura-test.', dir=os.environ['XDG_RUNTIME_DIR']) as tmp:
-        env = private_env(root, Path(tmp))
+        env = private_env(root, Path(tmp), mode)
         signal.signal(signal.SIGTERM, interrupted)
         process = subprocess.Popen(['/usr/bin/bash', 'tests/nested.sh', '--private', mode],
                                    cwd=root, env=env, start_new_session=True)
