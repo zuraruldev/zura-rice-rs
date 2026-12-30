@@ -22,6 +22,7 @@ ZURA_BINARY="$PWD/target/debug/zura-rice-rs" bash tests/nested.sh tray
 ZURA_BINARY="$PWD/target/debug/zura-rice-rs" bash tests/nested.sh edge
 ZURA_BINARY="$PWD/target/debug/zura-rice-rs" bash tests/nested.sh reconnect
 ZURA_BINARY="$PWD/target/debug/zura-rice-rs" bash tests/nested.sh overlays
+ZURA_BINARY="$PWD/target/debug/zura-rice-rs" bash tests/nested.sh sidebars
 objects=(-object "$PWD/target/debug/zura-rice-rs")
 for exe in "${bins[@]}"; do objects+=( -object "$exe" ); done
 llvm-profdata merge -sparse "$cov"/*.profraw -o "$cov/all.profdata"

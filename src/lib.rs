@@ -6,6 +6,7 @@ pub mod notifications;
 pub mod osd;
 pub mod search;
 pub mod session;
+pub mod sidebar;
 pub mod theme;
 pub mod tray;
 pub mod wallpaper;

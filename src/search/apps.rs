@@ -12,7 +12,6 @@ use tokio::process::Command;
 const MAX_DESKTOP_BYTES: u64 = 64 * 1024;
 const MAX_APPS: usize = 1024;
 const MAX_SCANNED_ENTRIES: usize = 4096;
-const O_NONBLOCK: i32 = 0x800;
 
 fn is_field_code(ch: char) -> bool {
     matches!(
@@ -293,7 +292,7 @@ pub fn scan_applications_in(dirs: &[PathBuf]) -> Vec<AppEntry> {
 fn read_bounded(path: &Path) -> Option<String> {
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;

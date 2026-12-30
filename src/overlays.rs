@@ -21,7 +21,7 @@ use zura_rice_rs::{
 };
 
 const OSD_DURATION_MS: u64 = 1800;
-const CAPTURE_FALLBACK_MS: u64 = 250;
+const CAPTURE_FALLBACK_MS: u64 = 1000;
 const CAPTURE_IDLE_SETTLE_MS: u64 = 20;
 
 impl App {
@@ -39,13 +39,20 @@ impl App {
             || self.search_win == Some(id)
             || self.osd_win == Some(id)
             || self.notif_win == Some(id)
+            || self.left_win == Some(id)
+            || self.right_win == Some(id)
             || self.retired_windows.contains(&id)
     }
 
     pub(crate) fn close_all_overlays(&mut self) -> Task<Message> {
-        let mut tasks = vec![self.close(), self.close_search(), self.hide_osd()];
-        tasks.push(self.clear_notifications());
-        Task::batch(tasks)
+        Task::batch([
+            self.close(),
+            self.close_search(),
+            self.close_left_sidebar(),
+            self.close_right_sidebar(),
+            self.hide_osd(),
+            self.clear_visible_notifications(),
+        ])
     }
 
     pub(crate) fn handle_ipc(&mut self, req: IpcRequest) -> Task<Message> {
@@ -63,6 +70,25 @@ impl App {
             Command::Emoji => {
                 let task = self.toggle_search(SearchMode::Emoji);
                 req.responder.respond("ok");
+                task
+            }
+            Command::SidebarLeft => {
+                let task = self.toggle_left_sidebar();
+                req.responder.respond("ok");
+                task
+            }
+            Command::SidebarRight => {
+                let task = self.toggle_right_sidebar();
+                req.responder.respond("ok");
+                task
+            }
+            Command::ToggleDnd => {
+                let task = self.toggle_dnd();
+                req.responder.respond(if self.notifications.is_dnd() {
+                    "on"
+                } else {
+                    "off"
+                });
                 task
             }
             Command::Close => {
@@ -106,12 +132,15 @@ impl App {
             }
             Command::Status => {
                 let status = format!(
-                    "search={} mode={} osd={} notifications={} popup={} capture={}",
+                    "search={} mode={} osd={} notifications={} popup={} left={} right={} dnd={} capture={}",
                     self.search.is_open(),
                     self.search.mode().label(),
                     self.osd.active.is_some(),
                     self.notifications.visible().len(),
                     self.popup.is_some(),
+                    self.left_sidebar.is_open(),
+                    self.right_sidebar.is_open(),
+                    self.notifications.is_dnd(),
                     self.capture.is_active(),
                 );
                 req.responder.respond(status);
@@ -131,7 +160,11 @@ impl App {
         if self.capture.is_active() {
             return Task::none();
         }
-        let close_tray = self.close();
+        let close_others = Task::batch([
+            self.close(),
+            self.close_left_sidebar(),
+            self.close_right_sidebar(),
+        ]);
         self.search.open(mode);
         let open_win = if self.search_win.is_none() {
             let id = Id::unique();
@@ -152,7 +185,7 @@ impl App {
         };
         let load = self.load_search_data(mode);
         let focus = operation::focus(search::view::INPUT_ID);
-        Task::batch([close_tray, open_win, load, focus])
+        Task::batch([close_others, open_win, load, focus])
     }
 
     pub(crate) fn switch_search_mode(&mut self, mode: SearchMode) -> Task<Message> {
@@ -411,6 +444,15 @@ impl App {
         Task::batch([sync, emit])
     }
 
+    pub(crate) fn clear_visible_notifications(&mut self) -> Task<Message> {
+        let cleared = self.notifications.clear_visible();
+        let mut tasks = vec![self.sync_notification_window()];
+        for (id, reason) in cleared {
+            tasks.push(self.emit_closed_signal(id, reason));
+        }
+        Task::batch(tasks)
+    }
+
     pub(crate) fn clear_notifications(&mut self) -> Task<Message> {
         let cleared = self.notifications.clear_all();
         let mut tasks = vec![self.sync_notification_window()];
@@ -468,16 +510,35 @@ impl App {
         is_snip: bool,
         responder: zura_rice_rs::ipc::Responder,
     ) -> Task<Message> {
-        if !self.capture.begin() {
+        if self.capture.is_active() {
             responder.respond("err: capture already active");
             return Task::none();
         }
-        let waiting: Vec<Id> = [self.popup, self.search_win, self.osd_win, self.notif_win]
-            .into_iter()
-            .flatten()
-            .collect();
-        let close_all = self.close_all_overlays();
         responder.respond("ok");
+        self.start_capture(is_snip)
+    }
+
+    pub(crate) fn start_capture(&mut self, is_snip: bool) -> Task<Message> {
+        if !self.capture.begin() {
+            return Task::none();
+        }
+        let mut waiting: Vec<Id> = [
+            self.popup,
+            self.search_win,
+            self.osd_win,
+            self.notif_win,
+            self.left_win,
+            self.right_win,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for &id in &self.retired_windows {
+            if !waiting.contains(&id) {
+                waiting.push(id);
+            }
+        }
+        let close_all = self.close_all_overlays();
         self.capture_epoch = self.capture_epoch.wrapping_add(1);
         let epoch = self.capture_epoch;
         if waiting.is_empty() {
@@ -522,9 +583,12 @@ impl App {
             .pending_capture
             .as_ref()
             .is_some_and(|p| p.epoch == epoch)
-            && let Some(pending) = self.pending_capture.take()
+            && self.pending_capture.take().is_some()
         {
-            return self.spawn_capture(pending.is_snip, 0);
+            // Fail closed: do not capture if compositor did not acknowledge overlay closure.
+            self.capture.finish();
+            eprintln!("capture aborted: overlays did not close in time");
+            return self.sync_notification_window();
         }
         Task::none()
     }

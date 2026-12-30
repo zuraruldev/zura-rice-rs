@@ -5,7 +5,6 @@ use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 const MAX_EMOJI_FILE_BYTES: u64 = 512 * 1024;
 const MAX_EMOJI_ENTRIES: usize = 4096;
 const MAX_GLYPH_BYTES: usize = 64;
-const O_NONBLOCK: i32 = 0x800;
 const DATA_MARKER: &str = "### DATA ###";
 
 const BUILTIN_DATA: &[(&str, &str)] = &[
@@ -183,7 +182,7 @@ pub fn load_emojis(custom: Option<&Path>) -> Vec<EmojiEntry> {
     if let Some(path) = custom {
         let loaded = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(O_NONBLOCK)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
             .open(path)
             .and_then(|file| {
                 let meta = file.metadata()?;

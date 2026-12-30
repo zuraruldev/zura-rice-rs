@@ -5,7 +5,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -118,8 +118,9 @@ pub(crate) async fn run_stdout_bounded(
         kill_and_reap(&mut child).await;
         return Err(format!("{label} stdout unavailable"));
     };
+    let deadline = Instant::now() + limit;
     let mut buf = Vec::new();
-    let read_res = timeout(limit, async {
+    let read_res = timeout_at(deadline, async {
         stdout
             .take((max_bytes + 1) as u64)
             .read_to_end(&mut buf)
@@ -141,7 +142,7 @@ pub(crate) async fn run_stdout_bounded(
             return Err(format!("{label} timed out"));
         }
     }
-    match timeout(limit, child.wait()).await {
+    match timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => Ok((status, buf)),
         Ok(Err(_)) => {
             kill_and_reap(&mut child).await;

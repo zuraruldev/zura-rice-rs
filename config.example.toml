@@ -3,3 +3,6 @@ clock_position = [312, 504]
 # emoji_file = "/absolute/path/to/emojis.txt"
 # snip_command = ["grim", "-g", "0,0 100x100", "/tmp/out.png"]
 # color_picker_command = ["hyprpicker", "-a", "-n"]
+# inhibit_command = ["systemd-inhibit", "--what=idle", "--who=zura-rice-rs", "--why=Caffeine", "--mode=block", "sleep", "infinity"]
+# show_audio_toggle = false
+# show_game_mode_toggle = false

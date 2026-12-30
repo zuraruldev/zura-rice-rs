@@ -9,8 +9,6 @@ use std::{
 
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_COMMAND_ARGS: usize = 64;
-const O_NONBLOCK: i32 = 0x800;
-const O_NOFOLLOW: i32 = 0x20000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -20,6 +18,9 @@ pub struct Config {
     pub emoji_file: Option<PathBuf>,
     pub snip_command: Option<Vec<String>>,
     pub color_picker_command: Option<Vec<String>>,
+    pub inhibit_command: Option<Vec<String>>,
+    pub show_audio_toggle: bool,
+    pub show_game_mode_toggle: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -29,6 +30,9 @@ impl Default for Config {
             emoji_file: None,
             snip_command: None,
             color_picker_command: None,
+            inhibit_command: None,
+            show_audio_toggle: false,
+            show_game_mode_toggle: false,
         }
     }
 }
@@ -53,6 +57,9 @@ impl Config {
                 Some("emoji_file") => "emoji_file",
                 Some("snip_command") => "snip_command",
                 Some("color_picker_command") => "color_picker_command",
+                Some("inhibit_command") => "inhibit_command",
+                Some("show_audio_toggle") => "show_audio_toggle",
+                Some("show_game_mode_toggle") => "show_game_mode_toggle",
                 _ => "configuration",
             };
             format!("invalid {field} on line {}", line + 1)
@@ -70,6 +77,7 @@ impl Config {
         for (name, cmd) in [
             ("snip_command", &cfg.snip_command),
             ("color_picker_command", &cfg.color_picker_command),
+            ("inhibit_command", &cfg.inhibit_command),
         ] {
             if let Some(argv) = cmd {
                 validate_command_argv(name, argv)?;
@@ -89,9 +97,10 @@ impl Config {
             })
             .ok_or("missing XDG config root")?;
         let path = root.join("zura-rice-rs/config.toml");
+        let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
         let file = match fs::OpenOptions::new()
             .read(true)
-            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+            .custom_flags(flags)
             .open(&path)
         {
             Ok(file) => file,

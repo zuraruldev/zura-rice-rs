@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -55,15 +56,155 @@ def private_env(root, runtime, mode='smoke'):
         link = runtime / 'home' / ('background' + source.suffix)
         link.symlink_to(source)
         lines.append('wallpaper = ' + json.dumps(str(link), ensure_ascii=False))
-    if mode in ('overlays', 'overlays-bench'):
+    if mode in ('overlays', 'overlays-bench', 'sidebars', 'sidebars-bench'):
         probe = str(root / 'tests/capture_probe.py')
         lines.append('snip_command = ' + json.dumps(['/usr/bin/python3', probe, 'snip']))
         lines.append('color_picker_command = ' + json.dumps(['/usr/bin/python3', probe, 'picker']))
+    if mode in ('sidebars', 'sidebars-bench'):
+        stub_bin = _install_sidebar_stubs(runtime)
+        env['PATH'] = f"{stub_bin}:{env['PATH']}"
+        lines.append('inhibit_command = ' + json.dumps(['/usr/bin/sleep', '300']))
     if lines:
         config_dir = runtime / 'config/zura-rice-rs'
         config_dir.mkdir(mode=0o700)
-        (config_dir / 'config.toml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        cfg = config_dir / 'config.toml'
+        cfg.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        cfg.chmod(0o600)
     return env
+
+
+def _install_sidebar_stubs(runtime):
+    """Install private hardware stubs in runtime/bin so host devices are never touched."""
+    stub_bin = runtime / 'bin'
+    state_dir = runtime / 'stubs'
+    stub_bin.mkdir(mode=0o700, exist_ok=True)
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    for name, value in (
+        ('wifi', 'enabled\n'),
+        ('bt', 'yes\n'),
+        ('mic', 'unmuted\n'),
+        ('sink_vol', '0.57\n'),
+        ('sink_muted', 'no\n'),
+        ('bri', '35\n'),
+        ('night_light', 'off\n'),
+        ('game_mode', 'off\n'),
+    ):
+        state_file = state_dir / name
+        state_file.write_text(value, encoding='utf-8')
+        state_file.chmod(0o600)
+
+    q_state = shlex.quote(str(state_dir))
+    scripts = {
+        'nmcli': f"""#!/bin/sh
+S={q_state}
+case "$*" in
+  *"WIFI g"*) cat "$S/wifi" ;;
+  *"TYPE,STATE,CONNECTION dev"*)
+    if [ "$(cat "$S/wifi")" = "enabled" ]; then
+      echo "wifi:connected:IsolatedTestWiFi"
+    else
+      echo "wifi:unavailable:"
+    fi
+    ;;
+  "radio wifi off") echo "disabled" > "$S/wifi" ;;
+  "radio wifi on") echo "enabled" > "$S/wifi" ;;
+esac
+""",
+        'bluetoothctl': f"""#!/bin/sh
+S={q_state}
+case "$*" in
+  "show")
+    echo "Controller AA:BB:CC:DD:EE:FF (public)"
+    echo "	Powered: $(cat "$S/bt")"
+    ;;
+  "devices Connected")
+    if [ "$(cat "$S/bt")" = "yes" ]; then
+      echo "Device 11:22:33:44:55:66 Studio Buds"
+    fi
+    ;;
+  "power off") echo "no" > "$S/bt" ;;
+  "power on") echo "yes" > "$S/bt" ;;
+esac
+""",
+        'wpctl': f"""#!/bin/sh
+S={q_state}
+case "$1 $2" in
+  "get-volume @DEFAULT_AUDIO_SINK@")
+    v=$(cat "$S/sink_vol")
+    if [ "$(cat "$S/sink_muted")" = "yes" ]; then echo "Volume: $v [MUTED]"; else echo "Volume: $v"; fi
+    ;;
+  "get-volume @DEFAULT_AUDIO_SOURCE@")
+    if [ "$(cat "$S/mic")" = "muted" ]; then echo "Volume: 0.80 [MUTED]"; else echo "Volume: 0.80"; fi
+    ;;
+  "set-mute @DEFAULT_AUDIO_SOURCE@")
+    if [ "$(cat "$S/mic")" = "muted" ]; then echo "unmuted" > "$S/mic"; else echo "muted" > "$S/mic"; fi
+    ;;
+  "set-mute @DEFAULT_AUDIO_SINK@")
+    if [ "$(cat "$S/sink_muted")" = "yes" ]; then echo "no" > "$S/sink_muted"; else echo "yes" > "$S/sink_muted"; fi
+    ;;
+  "set-volume @DEFAULT_AUDIO_SINK@")
+    pct=$(echo "$3" | tr -dc '0-9')
+    python3 -c "import sys; print(f'{{int(sys.argv[1])/100:.2f}}')" "${{pct:-50}}" > "$S/sink_vol"
+    ;;
+esac
+""",
+        'brightnessctl': f"""#!/bin/sh
+S={q_state}
+if [ "$2" = "set" ] && [ -n "$3" ]; then
+  pct=$(echo "$3" | tr -dc '0-9')
+  echo "${{pct:-35}}" > "$S/bri"
+fi
+b=$(cat "$S/bri")
+echo "stub_backlight,backlight,$b,$b%,100"
+""",
+        'hyprsunset': f"""#!/bin/sh
+S={q_state}
+echo "on" > "$S/night_light"
+""",
+        'hyprctl': f"""#!/bin/sh
+S={q_state}
+case "$*" in
+  *"getoption animations:enabled"*)
+    if [ "$(cat "$S/game_mode")" = "on" ]; then echo "int: 0"; else echo "int: 1"; fi
+    ;;
+  *"animations:enabled 0"*) echo "on" > "$S/game_mode" ;;
+  *"reload"*) echo "off" > "$S/game_mode" ;;
+esac
+""",
+        'pgrep': f"""#!/bin/sh
+S={q_state}
+for a in "$@"; do
+  if [ "$a" = "hyprsunset" ]; then
+    [ "$(cat "$S/night_light")" = "on" ] && exit 0 || exit 1
+  fi
+done
+exit 1
+""",
+        'pkill': f"""#!/bin/sh
+S={q_state}
+for a in "$@"; do
+  if [ "$a" = "hyprsunset" ]; then
+    echo "off" > "$S/night_light"
+    exit 0
+  fi
+done
+exit 1
+""",
+        'systemd-inhibit': """#!/bin/sh
+exit 1
+""",
+        'slurp': """#!/bin/sh
+exit 1
+""",
+        'hyprpicker': """#!/bin/sh
+exit 1
+""",
+    }
+    for name, body in scripts.items():
+        path = stub_bin / name
+        path.write_text(body, encoding='utf-8')
+        path.chmod(0o700)
+    return stub_bin
 
 
 def interrupted(_signum, _frame):
@@ -71,7 +212,7 @@ def interrupted(_signum, _frame):
 
 
 def run(mode):
-    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect', 'overlays', 'overlays-bench'):
+    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect', 'overlays', 'overlays-bench', 'sidebars', 'sidebars-bench'):
         raise ValueError('unknown test scenario')
     root = Path(__file__).resolve().parents[1]
     (root / 'target').mkdir(exist_ok=True)

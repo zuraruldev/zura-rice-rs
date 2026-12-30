@@ -254,7 +254,10 @@ def run_capture_checks():
 def run_overlays():
     marker = prepare_private_app()
     seed_private_cliphist()
-    assert status() == 'search=false mode=Apps osd=false notifications=0 popup=false capture=false'
+    assert status() == (
+        'search=false mode=Apps osd=false notifications=0 '
+        'popup=false left=false right=false dnd=false capture=false'
+    )
     run_osd_checks()
     run_notification_checks()
     run_launcher_checks(marker)

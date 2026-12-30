@@ -61,6 +61,16 @@ fn rejects_oversized_inputs_before_parsing() {
 fn validates_custom_capture_commands_and_emoji_path() {
     assert!(Config::parse("snip_command = ['/usr/bin/grim']").is_ok());
     assert!(Config::parse("snip_command = ['grim', '-g', '0,0 10x10']").is_ok());
+    let sidebar_cfg = Config::parse(
+        "show_audio_toggle = true\nshow_game_mode_toggle = true\ninhibit_command = ['/usr/bin/sleep', '60']",
+    )
+    .unwrap();
+    assert!(sidebar_cfg.show_audio_toggle);
+    assert!(sidebar_cfg.show_game_mode_toggle);
+    assert_eq!(
+        sidebar_cfg.inhibit_command.as_deref(),
+        Some(&["/usr/bin/sleep".to_string(), "60".to_string()][..])
+    );
     for bad in [
         "snip_command = []",
         "snip_command = ['']",
@@ -68,6 +78,7 @@ fn validates_custom_capture_commands_and_emoji_path() {
         "snip_command = ['./evil']",
         "snip_command = ['sub/tool']",
         "snip_command = ['..']",
+        "inhibit_command = ['./bad']",
         r#"color_picker_command = ["foo\u0000bar"]"#,
         "emoji_file = 'relative.txt'",
     ] {

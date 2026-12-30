@@ -64,6 +64,7 @@ pub struct Notification {
     pub expire_ms: Option<u64>,
     pub icon: Option<Handle>,
     pub revision: u64,
+    closed_emitted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +79,7 @@ pub struct PushOutcome {
 pub struct NotificationStore {
     next_id: u32,
     revision: u64,
+    dnd: bool,
     visible: Vec<Notification>,
     history: VecDeque<Notification>,
 }
@@ -87,8 +89,25 @@ impl NotificationStore {
         self.visible.is_empty()
     }
 
+    pub fn is_dnd(&self) -> bool {
+        self.dnd
+    }
+
+    pub fn set_dnd(&mut self, dnd: bool) {
+        self.dnd = dnd;
+    }
+
+    pub fn toggle_dnd(&mut self) -> bool {
+        self.dnd = !self.dnd;
+        self.dnd
+    }
+
     pub fn visible(&self) -> &[Notification] {
         &self.visible
+    }
+
+    pub fn history(&self) -> &VecDeque<Notification> {
+        &self.history
     }
 
     pub fn history_len(&self) -> usize {
@@ -122,7 +141,7 @@ impl NotificationStore {
         self.revision = self.revision.wrapping_add(1);
         let revision = self.revision;
         let can_replace = incoming.replaces_id != 0
-            && self.visible.iter().any(|n| {
+            && self.visible.iter().chain(self.history.iter()).any(|n| {
                 n.id == incoming.replaces_id && sender_matches(&n.sender, &incoming.sender)
             });
         let id = if can_replace {
@@ -130,7 +149,11 @@ impl NotificationStore {
         } else {
             self.allocate_id()
         };
-        let expire_ms = resolve_timeout(incoming.urgency, incoming.expire_timeout_ms);
+        let expire_ms = if self.dnd {
+            None
+        } else {
+            resolve_timeout(incoming.urgency, incoming.expire_timeout_ms)
+        };
         let notification = Notification {
             id,
             sender: incoming.sender,
@@ -148,16 +171,20 @@ impl NotificationStore {
             expire_ms,
             icon: incoming.icon,
             revision,
+            closed_emitted: false,
         };
 
         let mut evicted = Vec::new();
-        if let Some(existing) = self.visible.iter_mut().find(|n| n.id == id) {
-            *existing = notification.clone();
-        } else {
-            self.visible.insert(0, notification.clone());
-            while self.visible.len() > MAX_VISIBLE_POPUPS {
-                if let Some(dropped) = self.visible.pop() {
-                    evicted.push(dropped.id);
+        if !self.dnd {
+            if let Some(existing) = self.visible.iter_mut().find(|n| n.id == id) {
+                *existing = notification.clone();
+            } else {
+                self.visible.insert(0, notification.clone());
+                while self.visible.len() > MAX_VISIBLE_POPUPS {
+                    if let Some(dropped) = self.visible.pop() {
+                        self.mark_closed_in_history(dropped.id);
+                        evicted.push(dropped.id);
+                    }
                 }
             }
         }
@@ -169,7 +196,11 @@ impl NotificationStore {
         } else {
             self.history.push_front(archived);
             while self.history.len() > MAX_HISTORY {
-                self.history.pop_back();
+                if let Some(dropped) = self.history.pop_back()
+                    && !dropped.closed_emitted
+                {
+                    evicted.push(dropped.id);
+                }
             }
         }
 
@@ -184,7 +215,35 @@ impl NotificationStore {
     pub fn dismiss(&mut self, id: u32, reason: CloseReason) -> Option<(u32, CloseReason)> {
         let idx = self.visible.iter().position(|n| n.id == id)?;
         self.visible.remove(idx);
+        self.mark_closed_in_history(id);
         Some((id, reason))
+    }
+
+    pub fn dismiss_history(&mut self, id: u32) -> Option<(u32, CloseReason)> {
+        let mut emit = false;
+        if let Some(idx) = self.history.iter().position(|n| n.id == id) {
+            let entry = self.history.remove(idx);
+            if entry.is_some_and(|n| !n.closed_emitted) {
+                emit = true;
+            }
+        }
+        if let Some(idx) = self.visible.iter().position(|n| n.id == id) {
+            self.visible.remove(idx);
+            emit = true;
+        }
+        emit.then_some((id, CloseReason::Dismissed))
+    }
+
+    pub fn clear_visible(&mut self) -> Vec<(u32, CloseReason)> {
+        let cleared: Vec<(u32, CloseReason)> = self
+            .visible
+            .drain(..)
+            .map(|n| (n.id, CloseReason::Dismissed))
+            .collect();
+        for &(id, _) in &cleared {
+            self.mark_closed_in_history(id);
+        }
+        cleared
     }
 
     pub fn dismiss_by_sender(
@@ -193,16 +252,26 @@ impl NotificationStore {
         sender: Option<&str>,
         reason: CloseReason,
     ) -> Option<(u32, CloseReason)> {
-        let idx = self.visible.iter().position(|n| {
+        let matches = |n: &Notification| {
             n.id == id
                 && match (&n.sender, sender) {
                     (Some(owner), Some(caller)) => owner == caller,
                     (None, _) => true,
                     (Some(_), None) => false,
                 }
-        })?;
-        self.visible.remove(idx);
-        Some((id, reason))
+        };
+        let mut emit = false;
+        if let Some(idx) = self.visible.iter().position(matches) {
+            self.visible.remove(idx);
+            emit = true;
+        }
+        if let Some(idx) = self.history.iter().position(matches)
+            && let Some(removed) = self.history.remove(idx)
+            && !removed.closed_emitted
+        {
+            emit = true;
+        }
+        emit.then_some((id, reason))
     }
 
     pub fn expire(&mut self, id: u32, revision: u64) -> Option<(u32, CloseReason)> {
@@ -211,16 +280,32 @@ impl NotificationStore {
             .iter()
             .position(|n| n.id == id && n.revision == revision)?;
         self.visible.remove(idx);
+        self.mark_closed_in_history(id);
         Some((id, CloseReason::Expired))
     }
 
     pub fn clear_all(&mut self) -> Vec<(u32, CloseReason)> {
-        self.history.clear();
-        self.history.shrink_to_fit();
-        self.visible
+        let mut closed: Vec<(u32, CloseReason)> = self
+            .visible
             .drain(..)
             .map(|n| (n.id, CloseReason::Dismissed))
-            .collect()
+            .collect();
+        for &(id, _) in &closed {
+            self.mark_closed_in_history(id);
+        }
+        for entry in self.history.drain(..) {
+            if !entry.closed_emitted {
+                closed.push((entry.id, CloseReason::Dismissed));
+            }
+        }
+        self.history.shrink_to_fit();
+        closed
+    }
+
+    fn mark_closed_in_history(&mut self, id: u32) {
+        if let Some(entry) = self.history.iter_mut().find(|n| n.id == id) {
+            entry.closed_emitted = true;
+        }
     }
 
     fn allocate_id(&mut self) -> u32 {
@@ -229,7 +314,9 @@ impl NotificationStore {
             if self.next_id == 0 {
                 self.next_id = 1;
             }
-            if !self.visible.iter().any(|n| n.id == self.next_id) {
+            if !self.visible.iter().any(|n| n.id == self.next_id)
+                && !self.history.iter().any(|n| n.id == self.next_id)
+            {
                 return self.next_id;
             }
         }

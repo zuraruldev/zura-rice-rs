@@ -103,6 +103,45 @@ fn notification_store_allocates_replaces_bounds_and_expires() {
     assert_eq!(cleared.len(), 5);
     assert!(store.is_empty());
     assert_eq!(store.history_len(), 0);
+
+    // Do Not Disturb suppresses popup toasts while recording into Notification Center history
+    assert!(!store.is_dnd());
+    assert!(store.toggle_dnd());
+    let dnd_out = store.push(incoming("Quiet Alert", Urgency::Critical));
+    assert!(dnd_out.id > 0);
+    assert_eq!(dnd_out.expire_ms, None);
+    assert!(store.is_empty());
+    assert_eq!(store.history_len(), 1);
+    assert_eq!(store.history()[0].summary, "Quiet Alert");
+    // Dismissing an unseen DND notification from history emits NotificationClosed once
+    assert_eq!(
+        store.dismiss_history(dnd_out.id),
+        Some((dnd_out.id, CloseReason::Dismissed))
+    );
+    assert_eq!(store.history_len(), 0);
+
+    // clear_visible dismisses popups without wiping Notification Center history,
+    // and later dismissing that already-closed item from history does not re-emit Closed.
+    store.set_dnd(false);
+    let shown = store.push(incoming("Visible", Urgency::Normal));
+    assert_eq!(store.visible().len(), 1);
+    assert_eq!(
+        store.clear_visible(),
+        vec![(shown.id, CloseReason::Dismissed)]
+    );
+    assert!(store.is_empty());
+    assert_eq!(store.history_len(), 1);
+    assert_eq!(store.dismiss_history(shown.id), None);
+    assert_eq!(store.history_len(), 0);
+
+    // CloseNotification by matching sender removes from both visible popups and history
+    let by_sender = store.push(incoming_from(Some(":1.77"), "SenderClose", Urgency::Normal));
+    assert_eq!(
+        store.dismiss_by_sender(by_sender.id, Some(":1.77"), CloseReason::Closed),
+        Some((by_sender.id, CloseReason::Closed))
+    );
+    assert!(store.is_empty());
+    assert_eq!(store.history_len(), 0);
 }
 
 #[test]

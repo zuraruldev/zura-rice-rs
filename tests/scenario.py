@@ -231,6 +231,14 @@ def main():
             from overlays_scenario import run_overlays_bench
             run_overlays_bench()
             return
+        if sys.argv[1] == 'sidebars':
+            from sidebars_scenario import run_sidebars
+            run_sidebars()
+            return
+        if sys.argv[1] == 'sidebars-bench':
+            from sidebars_scenario import run_sidebars_bench
+            run_sidebars_bench()
+            return
         with child_process([sys.executable, 'tests/fixture.py']) as peer:
             exercise(peer)
 

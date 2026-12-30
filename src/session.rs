@@ -5,9 +5,7 @@ use std::{
 };
 
 pub fn current_uid() -> Result<u32, String> {
-    fs::metadata("/proc/self")
-        .map(|m| m.uid())
-        .map_err(|e| format!("failed to read process uid: {e}"))
+    Ok(rustix::process::geteuid().as_raw())
 }
 
 pub fn verify_private_dir(path: &Path) -> Result<(), String> {

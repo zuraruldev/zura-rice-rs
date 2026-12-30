@@ -1,13 +1,16 @@
 mod desktop;
+#[cfg(test)]
+mod main_tests;
 mod overlays;
 mod panel;
+mod sidebars;
+mod tray_app;
 use iced::{
     Element, Subscription, Task,
     widget::{Space, image::Handle, operation},
     window::{self, Id},
 };
 use iced_layershell::{
-    actions::IcedNewPopupSettings,
     build_pattern::daemon,
     reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings},
     settings::{LayerShellSettings, Settings},
@@ -33,9 +36,15 @@ use zura_rice_rs::{
         model::{AppEntry, ClipEntry, EmojiEntry, SearchMode, SearchState},
     },
     session::Session,
+    sidebar::{
+        self,
+        controls::IdleInhibitor,
+        model::{LeftPage, LeftSidebarState, QuickToggleId, RightSidebarState, SidebarSystemState},
+        mpris::{MediaAction, MediaPlayer},
+    },
     tray::{
         bus::{self, Action, Item, Target},
-        model::{Effect, Event, TrayState},
+        model::{Event, TrayState},
     },
     wallpaper,
 };
@@ -65,7 +74,6 @@ enum Message {
     SearchSubmit,
     SearchKeySubmit(Id),
     SearchMode(SearchMode),
-    SearchCycleMode(Id),
     SearchMove(Id, isize),
     SearchActivate(usize),
     SearchDelete(usize),
@@ -80,6 +88,30 @@ enum Message {
     NotificationDismiss(u32),
     NotificationAction(u32, String),
     NotificationExpired(u32, u64),
+    NotificationHistoryDismiss(u32),
+    NotificationClearAll,
+    NotificationToggleDnd,
+    LeftSidebarPage(LeftPage),
+    CycleOverlayTab(Id),
+    LeftSidebarClose,
+    LeftSidebarOpenRight,
+    LeftSidebarSelectPlayer(usize),
+    LeftSidebarMediaAction(String, MediaAction),
+    LeftSidebarRefreshMedia,
+    RightSidebarClose,
+    RightSidebarToggle(QuickToggleId),
+    RightSidebarBrightnessChange(u8),
+    RightSidebarBrightnessRelease,
+    RightSidebarVolumeChange(u8),
+    RightSidebarVolumeRelease,
+    RightSidebarVolumeMute,
+    RightSidebarPrevMonth,
+    RightSidebarNextMonth,
+    RightSidebarTodayMonth,
+    SidebarSystemLoaded(u64, SidebarSystemState),
+    SidebarPlayersLoaded(u64, Vec<MediaPlayer>),
+    SidebarControlDone(Result<(), String>),
+    SidebarMediaActionDone(Result<(), String>),
     CaptureReady(u64),
     CaptureFinished(Result<(), String>),
     ActionDone(Result<(), String>),
@@ -102,6 +134,8 @@ struct App {
     search_win: Option<Id>,
     osd_win: Option<Id>,
     notif_win: Option<Id>,
+    left_win: Option<Id>,
+    right_win: Option<Id>,
     retired_windows: VecDeque<Id>,
     items: Vec<Item>,
     state: TrayState,
@@ -110,10 +144,18 @@ struct App {
     revision: u64,
     pointer_epoch: u64,
     clipboard_epoch: u64,
+    sidebar_system_epoch: u64,
+    sidebar_media_epoch: u64,
+    brightness_dragging: bool,
+    volume_dragging: bool,
+    night_light_busy: bool,
     search: SearchState,
     osd: OsdState,
     notifications: NotificationStore,
     notif_signals: Option<SignalHandle>,
+    left_sidebar: LeftSidebarState,
+    right_sidebar: RightSidebarState,
+    inhibitor: IdleInhibitor,
     capture: CaptureState,
     capture_epoch: u64,
     pending_capture: Option<PendingCapture>,
@@ -224,6 +266,8 @@ impl App {
             search_win: None,
             osd_win: None,
             notif_win: None,
+            left_win: None,
+            right_win: None,
             retired_windows: VecDeque::new(),
             items: vec![],
             state: TrayState::Hidden,
@@ -232,10 +276,18 @@ impl App {
             revision: 0,
             pointer_epoch: 0,
             clipboard_epoch: 0,
+            sidebar_system_epoch: 0,
+            sidebar_media_epoch: 0,
+            brightness_dragging: false,
+            volume_dragging: false,
+            night_light_busy: false,
             search: SearchState::default(),
             osd: OsdState::default(),
             notifications: NotificationStore::default(),
             notif_signals: None,
+            left_sidebar: LeftSidebarState::default(),
+            right_sidebar: RightSidebarState::default(),
+            inhibitor: IdleInhibitor::default(),
             capture: CaptureState::default(),
             capture_epoch: 0,
             pending_capture: None,
@@ -284,8 +336,11 @@ impl App {
                 }) => Some(Message::SearchMove(id, 1)),
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::Tab),
+                    modifiers,
                     ..
-                }) => Some(Message::SearchCycleMode(id)),
+                }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+                    Some(Message::CycleOverlayTab(id))
+                }
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::Delete),
                     modifiers,
@@ -329,6 +384,47 @@ impl App {
                 Message::NotificationDismiss,
                 Message::NotificationAction,
             )
+        } else if self.left_win == Some(id) {
+            sidebar::left_view::view(
+                &self.left_sidebar,
+                &self.face,
+                &self.right_sidebar.system,
+                self.notifications.history_len(),
+                self.notifications.is_dnd(),
+                sidebar::left_view::LeftCallbacks {
+                    on_page: Message::LeftSidebarPage,
+                    on_close: Message::LeftSidebarClose,
+                    on_open_right: Message::LeftSidebarOpenRight,
+                    on_select_player: Message::LeftSidebarSelectPlayer,
+                    on_media_action: Message::LeftSidebarMediaAction,
+                    on_refresh_media: Message::LeftSidebarRefreshMedia,
+                },
+            )
+        } else if self.right_win == Some(id) {
+            sidebar::right_view::view(
+                &self.right_sidebar,
+                &self.notifications,
+                self.config.show_audio_toggle,
+                self.config.show_game_mode_toggle,
+                sidebar::right_view::RightCallbacks {
+                    on_reload: Message::Reload,
+                    on_close: Message::RightSidebarClose,
+                    on_toggle: Message::RightSidebarToggle,
+                    on_brightness_change: Message::RightSidebarBrightnessChange,
+                    on_brightness_release: Message::RightSidebarBrightnessRelease,
+                    on_volume_change: Message::RightSidebarVolumeChange,
+                    on_volume_release: Message::RightSidebarVolumeRelease,
+                    on_volume_mute: Message::RightSidebarVolumeMute,
+                    on_toggle_dnd: Message::NotificationToggleDnd,
+                    on_clear_notifications: Message::NotificationClearAll,
+                    on_dismiss_notification: Message::NotificationHistoryDismiss,
+                    on_prev_month: Message::RightSidebarPrevMonth,
+                    on_next_month: Message::RightSidebarNextMonth,
+                    on_today_month: Message::RightSidebarTodayMonth,
+                },
+            )
+        } else if self.retired_windows.contains(&id) {
+            Space::new().into()
         } else {
             desktop::view(self)
         }
@@ -354,117 +450,6 @@ impl App {
             move |res| Message::Wallpaper(gen_id, res),
         )
     }
-    fn edge(&mut self, event: Event) -> Task<Message> {
-        let old = self.state;
-        self.state = old.transition(event).0;
-        if old.input_width() != self.state.input_width() {
-            Task::done(Message::SizeChange {
-                id: self.bar,
-                size: (self.state.input_width(), 0),
-            })
-        } else {
-            Task::none()
-        }
-    }
-    pub(crate) fn close(&mut self) -> Task<Message> {
-        self.pointer_epoch += 1;
-        self.target = None;
-        self.path.clear();
-        let remove = self
-            .popup
-            .take()
-            .map_or_else(Task::none, |id| self.retire_window(id));
-        Task::batch([
-            remove,
-            self.edge(Event::Dismiss),
-            Task::done(Message::KeyboardInteractivityChange {
-                id: self.bar,
-                keyboard_interactivity: KeyboardInteractivity::None,
-            }),
-        ])
-    }
-    fn open(&mut self, index: usize) -> Task<Message> {
-        let Some(item) = self.items.get(index) else {
-            return Task::none();
-        };
-        if self.state != TrayState::Bar || item.target.menu.is_none() {
-            return Task::none();
-        }
-        self.revision += 1;
-        let target = item.target.clone();
-        let id = Id::unique();
-        let h = (target.entries.len() as u32 * 38 + 18).clamp(54, 480);
-        let anchor_y = self
-            .size
-            .1
-            .saturating_sub((self.items.len() - index - 1) as u32 * 40 + 6);
-        let settings =
-            IcedNewPopupSettings::new(self.bar, (238, h), (46, anchor_y as i32 - 2, 2, 2));
-        self.target = Some(target.clone());
-        self.popup = Some(id);
-        Task::batch([
-            self.edge(Event::Open(self.revision)),
-            Task::done(Message::KeyboardInteractivityChange {
-                id: self.bar,
-                keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            }),
-            Task::done(Message::NewPopUp { settings, id }),
-            send(target, Action::Show(0)),
-        ])
-    }
-    fn choose(&mut self, revision: u64, id: i32) -> Task<Message> {
-        let Some(target) = self.target.clone() else {
-            return Task::none();
-        };
-        if revision != self.revision {
-            return Task::none();
-        }
-        let Some(entry) = panel::level(&target.entries, &self.path)
-            .and_then(|v| v.iter().find(|e| e.id == id && e.enabled && !e.separator))
-        else {
-            return Task::none();
-        };
-        if entry.submenu {
-            self.path.push(id);
-            return send(target, Action::Show(id));
-        }
-        match self
-            .state
-            .transition(Event::Select {
-                revision,
-                id,
-                enabled: true,
-            })
-            .1
-        {
-            Effect::Click(i) => Task::batch([self.close(), send(target, Action::Click(i))]),
-            _ => Task::none(),
-        }
-    }
-    fn items(&mut self, items: Vec<Item>) -> Task<Message> {
-        self.items = items;
-        if self.items.is_empty() {
-            return self.close();
-        }
-        if let Some(old) = &self.target {
-            let Some(new) = self.items.iter().find(|i| {
-                i.target.owner == old.owner
-                    && i.target.path == old.path
-                    && i.target.menu == old.menu
-            }) else {
-                return self.close();
-            };
-            if new.target != *old {
-                self.revision += 1;
-                self.state = TrayState::Menu(self.revision);
-                self.target = Some(new.target.clone());
-                if panel::level(&new.target.entries, &self.path).is_none() {
-                    self.path.clear();
-                }
-            }
-        }
-        Task::none()
-    }
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Resize(id, _) if self.search_win == Some(id) => {
@@ -482,6 +467,7 @@ impl App {
                 }
             }
             Message::Exit => {
+                self.inhibitor.stop();
                 return iced::exit();
             }
             Message::Tick(face) => self.face = face,
@@ -497,7 +483,11 @@ impl App {
             }
             Message::Items(items) => return self.items(items),
             Message::Enter => {
-                if self.capture.is_active() {
+                if self.capture.is_active()
+                    || self.left_sidebar.is_open()
+                    || self.right_sidebar.is_open()
+                    || self.search.is_open()
+                {
                     return Task::none();
                 }
                 self.pointer_epoch += 1;
@@ -515,7 +505,14 @@ impl App {
                 return self.close();
             }
             Message::Leave => return self.edge(Event::Leave),
-            Message::Dismiss => return Task::batch([self.close(), self.close_search()]),
+            Message::Dismiss => {
+                return Task::batch([
+                    self.close(),
+                    self.close_search(),
+                    self.close_left_sidebar(),
+                    self.close_right_sidebar(),
+                ]);
+            }
             Message::Closed(id) => {
                 self.retired_windows.retain(|&w| w != id);
                 let mut tasks = Vec::new();
@@ -534,9 +531,17 @@ impl App {
                 }
                 if self.notif_win == Some(id) {
                     self.notif_win = None;
-                    for (closed_id, reason) in self.notifications.clear_all() {
+                    for (closed_id, reason) in self.notifications.clear_visible() {
                         tasks.push(self.emit_closed_signal(closed_id, reason));
                     }
+                }
+                if self.left_win == Some(id) {
+                    self.left_win = None;
+                    self.left_sidebar.close();
+                }
+                if self.right_win == Some(id) {
+                    self.right_win = None;
+                    self.right_sidebar.close();
                 }
                 tasks.push(self.on_overlay_closed_for_capture(id));
                 return Task::batch(tasks);
@@ -553,7 +558,7 @@ impl App {
                     } else {
                         Task::none()
                     };
-                    return Task::batch([close, send(target, Action::Primary)]);
+                    return Task::batch([close, tray_app::send_tray(target, Action::Primary)]);
                 }
             }
             Message::Choose(rev, id) => return self.choose(rev, id),
@@ -578,11 +583,6 @@ impl App {
                 return self.activate_search(None);
             }
             Message::SearchMode(mode) => return self.switch_search_mode(mode),
-            Message::SearchCycleMode(id)
-                if self.search_win == Some(id) && self.search.is_open() =>
-            {
-                return self.switch_search_mode(self.search.mode().next());
-            }
             Message::SearchMove(id, delta)
                 if self.search_win == Some(id) && self.search.is_open() =>
             {
@@ -625,6 +625,82 @@ impl App {
                 return self.invoke_notification_action(id, key);
             }
             Message::NotificationExpired(id, rev) => return self.expire_notification(id, rev),
+            Message::NotificationHistoryDismiss(id) => {
+                return self.dismiss_history_notification(id);
+            }
+            Message::NotificationClearAll => return self.clear_notifications(),
+            Message::NotificationToggleDnd => return self.toggle_dnd(),
+            Message::LeftSidebarPage(page) => return self.set_left_page(page),
+            Message::CycleOverlayTab(id) => {
+                if self.search_win == Some(id) && self.search.is_open() {
+                    return self.switch_search_mode(self.search.mode().next());
+                }
+                if self.left_win == Some(id) && self.left_sidebar.is_open() {
+                    let next = self.left_sidebar.page().toggle();
+                    return self.set_left_page(next);
+                }
+            }
+            Message::LeftSidebarClose => return self.close_left_sidebar(),
+            Message::LeftSidebarOpenRight => return self.open_right_sidebar(),
+            Message::LeftSidebarSelectPlayer(idx) => self.left_sidebar.select_player(idx),
+            Message::LeftSidebarMediaAction(bus, action) => {
+                return self.run_media_action(bus, action);
+            }
+            Message::LeftSidebarRefreshMedia => return self.refresh_media_only(),
+            Message::RightSidebarClose => return self.close_right_sidebar(),
+            Message::RightSidebarToggle(id) => return self.handle_quick_toggle(id),
+            Message::RightSidebarBrightnessChange(pct) => {
+                self.brightness_dragging = true;
+                self.right_sidebar.system.brightness_percent = pct.clamp(1, 100);
+            }
+            Message::RightSidebarBrightnessRelease => return self.commit_brightness(),
+            Message::RightSidebarVolumeChange(pct) => {
+                self.volume_dragging = true;
+                self.right_sidebar.system.volume_percent = pct.min(150);
+            }
+            Message::RightSidebarVolumeRelease => return self.commit_volume(),
+            Message::RightSidebarVolumeMute => {
+                return self.handle_quick_toggle(QuickToggleId::AudioOutput);
+            }
+            Message::RightSidebarPrevMonth => self.right_sidebar.prev_month(),
+            Message::RightSidebarNextMonth => self.right_sidebar.next_month(),
+            Message::RightSidebarTodayMonth => {
+                self.right_sidebar
+                    .jump_today(chrono::Local::now().date_naive());
+            }
+            Message::SidebarSystemLoaded(epoch, mut state)
+                if epoch == self.sidebar_system_epoch
+                    && (self.left_sidebar.is_open() || self.right_sidebar.is_open()) =>
+            {
+                state.caffeine_active = self.inhibitor.is_active();
+                if self.brightness_dragging {
+                    state.brightness_percent = self.right_sidebar.system.brightness_percent;
+                }
+                if self.volume_dragging {
+                    state.volume_percent = self.right_sidebar.system.volume_percent;
+                }
+                self.right_sidebar.system = state;
+            }
+            Message::SidebarPlayersLoaded(epoch, players) if epoch == self.sidebar_media_epoch => {
+                self.left_sidebar.set_players(players);
+            }
+            Message::SidebarControlDone(res) => {
+                self.night_light_busy = false;
+                if let Err(err) = res {
+                    eprintln!("sidebar control: {err}");
+                }
+                if self.right_sidebar.is_open() || self.left_sidebar.is_open() {
+                    return self.refresh_sidebar_data(self.left_sidebar.is_open());
+                }
+            }
+            Message::SidebarMediaActionDone(res) => {
+                if let Err(err) = res {
+                    eprintln!("media: {err}");
+                }
+                if self.left_sidebar.is_open() {
+                    return self.refresh_media_only();
+                }
+            }
             Message::CaptureReady(epoch) => return self.on_capture_fallback(epoch),
             Message::CaptureFinished(res) => {
                 self.pending_capture = None;
@@ -638,160 +714,5 @@ impl App {
             _ => {}
         }
         Task::none()
-    }
-}
-fn send(target: Target, action: Action) -> Task<Message> {
-    Task::perform(bus::activate(target, action), Message::Sent)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zura_rice_rs::notifications::model::{IncomingNotification, Urgency};
-
-    fn app() -> App {
-        App::new(PathBuf::from("/tmp/zura-unit.sock")).0
-    }
-    #[test]
-    fn stale_decode_cannot_replace_current_image() {
-        let mut app = app();
-        let image = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
-        let _ = app.update(Message::Wallpaper(app.generation, Ok(image.clone())));
-        let _ = app.update(Message::Wallpaper(app.generation - 1, Err("late".into())));
-        assert_eq!(app.wallpaper.as_ref().map(Handle::id), Some(image.id()));
-        let _ = app.update(Message::Wallpaper(app.generation, Err("unreadable".into())));
-        assert!(app.wallpaper.is_none());
-    }
-    #[test]
-    fn crossing_to_popup_invalidates_pending_hide() {
-        let mut app = app();
-        app.popup = Some(Id::unique());
-        app.state = TrayState::Menu(42);
-        let epoch = app.pointer_epoch;
-        let _ = app.update(Message::Leave);
-        let _ = app.update(Message::Enter);
-        let _ = app.update(Message::LeftBoth(epoch));
-        assert!(app.popup.is_some());
-        let _ = app.update(Message::LeftBoth(app.pointer_epoch));
-        assert!(app.popup.is_none());
-    }
-    #[test]
-    fn removal_dismisses_menu_and_rejects_clicks() {
-        let mut app = app();
-        let _ = app.update(Message::Menu(3));
-        assert_eq!(app.popup, None);
-        let item = Item {
-            target: Target {
-                registration: ":1.9/Item".into(),
-                owner: ":1.9".into(),
-                path: "/Item".into(),
-                menu: Some("/Menu".into()),
-                revision: 3,
-                entries: vec![],
-            },
-            name: "Fixture".into(),
-            icon: None,
-            only_menu: true,
-        };
-        let _ = app.items(vec![item.clone()]);
-        let _ = app.update(Message::Enter);
-        let _ = app.update(Message::Primary(0));
-        assert!(app.popup.is_some());
-        let _ = app.choose(0, 99);
-        let _ = app.choose(app.revision, 99);
-        assert!(app.popup.is_some());
-        let _ = app.items(vec![Item {
-            target: Target {
-                owner: ":1.10".into(),
-                ..item.target.clone()
-            },
-            ..item
-        }]);
-        assert_eq!(app.popup, None);
-        assert_eq!(app.state, TrayState::Hidden);
-    }
-    #[test]
-    fn snip_closes_all_active_overlays_and_clears_clipboard() {
-        let mut app = app();
-        let _ = app.open_search(SearchMode::Clipboard);
-        app.popup = Some(Id::unique());
-        app.search.set_clipboard(vec![ClipEntry {
-            id: "1".into(),
-            raw_line: "1\tsecret".into(),
-            preview: "secret".into(),
-            is_image: false,
-        }]);
-        let _ = app.show_osd(OsdKind::Volume {
-            percent: 45,
-            muted: false,
-        });
-        let _ = app.notifications.push(IncomingNotification {
-            sender: Some(":1.42".into()),
-            app_name: "Test".into(),
-            replaces_id: 0,
-            summary: "Hi".into(),
-            body: String::new(),
-            actions: vec![],
-            urgency: Urgency::Normal,
-            expire_timeout_ms: -1,
-            icon: None,
-        });
-        app.notif_win = Some(Id::unique());
-        assert!(app.popup.is_some());
-        assert!(app.search_win.is_some());
-        assert!(app.osd_win.is_some());
-        assert!(app.notif_win.is_some());
-
-        // Trigger Snip via IPC and verify all overlays close & pending capture waits for Closed acks
-        let (tx1, mut rx1) = tokio::sync::oneshot::channel();
-        let _ = app.handle_ipc(IpcRequest {
-            command: ipc::Command::Snip,
-            responder: ipc::Responder::from_sender(tx1),
-        });
-        assert_eq!(rx1.try_recv().ok().as_deref(), Some("ok"));
-        assert!(app.popup.is_none());
-        assert!(app.search_win.is_none());
-        assert!(app.search.clipboard_is_empty());
-        assert!(app.osd_win.is_none());
-        assert!(app.notif_win.is_none());
-        assert!(app.notifications.is_empty());
-        assert!(app.capture.is_active());
-        assert!(app.pending_capture.is_some());
-
-        // Overlapping ColorPicker is rejected while Snip is active
-        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
-        let _ = app.handle_ipc(IpcRequest {
-            command: ipc::Command::ColorPicker,
-            responder: ipc::Responder::from_sender(tx2),
-        });
-        assert_eq!(
-            rx2.try_recv().ok().as_deref(),
-            Some("err: capture already active")
-        );
-    }
-}
-#[cfg(test)]
-mod lifecycle {
-    use super::*;
-    #[test]
-    fn trailing_popup_resize_is_not_the_desktop() {
-        let mut app = App::new(PathBuf::from("/tmp/zura-unit.sock")).0;
-        let desktop = Id::unique();
-        let old = Id::unique();
-        let _ = app.update(Message::Resize(desktop, iced::Size::new(1920., 1080.)));
-        app.popup = Some(old);
-        let _ = app.close();
-        let _ = app.update(Message::Resize(old, iced::Size::new(238., 170.)));
-        assert_eq!(app.size, (1920, 1080));
-    }
-    #[test]
-    fn retired_overlay_resize_cannot_become_desktop() {
-        let mut app = App::new(PathBuf::from("/tmp/zura-unit.sock")).0;
-        let _ = app.open_search(SearchMode::Apps);
-        let search_id = app.search_win.unwrap();
-        let _ = app.close_search();
-        let _ = app.update(Message::Resize(search_id, iced::Size::new(560., 440.)));
-        assert_eq!(app.desktop, None);
-        assert_eq!(app.size, (1920, 1080));
     }
 }
