@@ -8,6 +8,8 @@ use power::Action;
 use std::path::PathBuf;
 use zura_rice_rs::{config::Config, preferences, wallpaper};
 
+const PREVIEW_SIZE: (u32, u32) = (384, 216);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Wallpaper,
@@ -116,7 +118,7 @@ impl Panel {
         self.stop_preview();
         self.preview_epoch += 1;
     }
-    fn select(&mut self, index: usize, size: (u32, u32)) -> Task<Message> {
+    fn select(&mut self, index: usize) -> Task<Message> {
         if index >= self.count() || self.pending.is_some() {
             return Task::none();
         }
@@ -130,7 +132,7 @@ impl Panel {
         }
         let path = self.files[index - 2].clone();
         let (id, epoch) = (self.id, self.preview_epoch);
-        let (task, handle) = Task::perform(decode(path, size), move |result| {
+        let (task, handle) = Task::perform(decode(path, PREVIEW_SIZE), move |result| {
             Message::SettingsPreview(id, epoch, result)
         })
         .abortable();
@@ -243,10 +245,10 @@ impl App {
             }
             Input::Move(delta) if p.pending.is_none() => {
                 let next = (p.selected as isize + delta).rem_euclid(p.count() as isize) as usize;
-                return p.select(next, self.size);
+                return p.select(next);
             }
             Input::Choose(index) if p.pending.is_none() && index < p.count() => {
-                let task = p.select(index, self.size);
+                let task = p.select(index);
                 if p.page == Page::Wallpaper {
                     return task;
                 }
@@ -280,8 +282,6 @@ impl App {
             Page::Wallpaper => next.wallpaper = p.files.get(p.selected - 2).cloned(),
         }
         let previous = self.config.clone();
-        let preview = p.preview.clone();
-        let size = self.size;
         self.saving_settings = true;
         Task::perform(
             async move {
@@ -289,11 +289,7 @@ impl App {
                     preferences::save(&previous, &next)
                         .inspect_err(|e| eprintln!("settings: {e}"))
                         .map_err(|_| "Could not save. Reload settings and try again.")?;
-                    Ok(Box::new(Saved {
-                        next,
-                        preview,
-                        size,
-                    }))
+                    Ok(Box::new(Saved { next }))
                 })
                 .await
                 .map_err(|_| "Could not save settings")?
@@ -329,11 +325,7 @@ impl App {
                 self.config = saved.next;
                 let close = self.close_settings();
                 if changed {
-                    self.generation += 1;
-                    if saved.size != self.size {
-                        return Task::batch([close, self.load()]);
-                    }
-                    self.wallpaper = saved.preview;
+                    return Task::batch([close, self.load()]);
                 }
                 close
             }
@@ -366,8 +358,6 @@ impl App {
 #[derive(Debug, Clone)]
 pub(super) struct Saved {
     next: Config,
-    preview: Option<Handle>,
-    size: (u32, u32),
 }
 
 #[cfg(test)]
@@ -382,7 +372,7 @@ mod tests {
         let p = app.settings.as_mut().unwrap();
         let id = p.id;
         p.files = vec!["one.jpg".into(), "two.png".into()];
-        let _task = p.select(2, app.size);
+        let _task = p.select(2);
         let epoch = p.preview_epoch;
         let first = p.preview_task.as_ref().unwrap().clone();
         let _ = app.settings_input(id, Input::Activate);
@@ -411,15 +401,26 @@ mod tests {
             wallpaper: None,
             ..app.config.clone()
         };
-        let _ = app.settings_saved(Ok(Box::new(Saved {
-            next,
-            preview: None,
-            size: app.size,
-        })));
+        let _ = app.settings_saved(Ok(Box::new(Saved { next })));
         let _ = app.update(Message::Wallpaper(
             generation,
             Ok(Handle::from_rgba(1, 1, vec![255; 4])),
         ));
         assert!(app.settings.is_none() && app.wallpaper.is_none() && !app.saving_settings);
+    }
+
+    #[test]
+    fn applying_wallpaper_reloads_at_desktop_resolution() {
+        let mut app = app();
+        let before = app.generation;
+        let _ = app.open_settings(Page::Wallpaper);
+        let next = Config {
+            wallpaper: Some("/next.png".into()),
+            ..app.config.clone()
+        };
+        let _ = app.settings_saved(Ok(Box::new(Saved { next: next.clone() })));
+        assert_eq!(app.config.wallpaper, next.wallpaper);
+        assert_eq!(app.generation, before + 1);
+        assert!(app.settings.is_none());
     }
 }

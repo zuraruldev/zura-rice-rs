@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-SETTINGS_MODES = ('settings', 'settings-bench')
+SETTINGS_MODES = ('settings', 'settings-bench', 'mixed-soak', 'hyprland')
 SIDEBAR_MODES = ('sidebars', 'sidebars-bench', *SETTINGS_MODES)
 OVERLAY_MODES = ('overlays', 'overlays-bench', *SIDEBAR_MODES)
 
@@ -252,8 +252,9 @@ def run(mode):
     with tempfile.TemporaryDirectory(prefix='zura-test.', dir=os.environ['XDG_RUNTIME_DIR']) as tmp:
         env = private_env(root, Path(tmp), mode)
         signal.signal(signal.SIGTERM, interrupted)
-        process = subprocess.Popen(['/usr/bin/bash', 'tests/nested.sh', '--private', mode],
-                                   cwd=root, env=env, start_new_session=True)
+        cmd = (['/usr/bin/python3', 'tests/hyprland_trial.py'] if mode == 'hyprland'
+               else ['/usr/bin/bash', 'tests/nested.sh', '--private', mode])
+        process = subprocess.Popen(cmd, cwd=root, env=env, start_new_session=True)
         return wait_owned_group(process)
 
 

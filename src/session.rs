@@ -8,6 +8,40 @@ pub fn current_uid() -> Result<u32, String> {
     Ok(rustix::process::geteuid().as_raw())
 }
 
+/// Tunes glibc's allocator to bound per-thread arenas and keep large transient
+/// image/font buffers mmapped so they return to the OS immediately on drop.
+///
+/// # Safety
+/// Must be called once at process startup before spawning any additional threads,
+/// because glibc `mallopt(3)` is MT-Unsafe (`const:mallopt`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub unsafe fn tune_allocator() {
+    use std::ffi::c_int;
+    use std::sync::Once;
+
+    const M_MMAP_THRESHOLD: c_int = -3;
+    const M_ARENA_MAX: c_int = -8;
+    static ONCE: Once = Once::new();
+    unsafe extern "C" {
+        fn mallopt(param: c_int, value: c_int) -> c_int;
+    }
+    ONCE.call_once(|| {
+        // SAFETY: Caller guarantees single-threaded invocation at process entry;
+        // constants match glibc <malloc.h>.
+        unsafe {
+            let _ = mallopt(M_ARENA_MAX, 2);
+            let _ = mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+        }
+    });
+}
+
+/// No-op allocator hook on non-glibc targets.
+///
+/// # Safety
+/// Same startup contract as the glibc implementation.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub unsafe fn tune_allocator() {}
+
 pub fn verify_private_dir(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("directory check failed: {e}"))?;
     let uid = current_uid()?;

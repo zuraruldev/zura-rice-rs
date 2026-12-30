@@ -46,6 +46,7 @@ class SynthPlayer(dbus.service.Object):
         title, artist, album, length = self.tracks[self.index]
         return dbus.Dictionary(
             {
+                'mpris:trackid': dbus.ObjectPath(f'/org/mpris/MediaPlayer2/Track/{self.index}'),
                 'xesam:title': dbus.String(title),
                 'xesam:artist': dbus.Array([dbus.String(a) for a in artist], signature='s'),
                 'xesam:album': dbus.String(album),
@@ -65,6 +66,8 @@ class SynthPlayer(dbus.service.Object):
                 return self._metadata()
             if prop == 'Position':
                 return self.position
+            if prop in ('CanControl', 'CanPlay', 'CanPause', 'CanGoNext', 'CanGoPrevious'):
+                return dbus.Boolean(True)
         raise dbus.exceptions.DBusException(f'Unknown property {iface}.{prop}')
 
     @dbus.service.method(PROPS_IFACE, in_signature='s', out_signature='a{sv}')
@@ -77,6 +80,11 @@ class SynthPlayer(dbus.service.Object):
                     'PlaybackStatus': dbus.String(self.status),
                     'Metadata': self._metadata(),
                     'Position': self.position,
+                    'CanControl': dbus.Boolean(True),
+                    'CanPlay': dbus.Boolean(True),
+                    'CanPause': dbus.Boolean(True),
+                    'CanGoNext': dbus.Boolean(True),
+                    'CanGoPrevious': dbus.Boolean(True),
                 },
                 signature='sv',
             )

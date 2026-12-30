@@ -26,6 +26,7 @@ bash tests/nested.sh reconnect
 bash tests/nested.sh overlays
 bash tests/nested.sh sidebars
 bash tests/nested.sh settings
+bash tests/nested.sh hyprland
 ```
 
 Open the **Test output** directory printed by each run. `before.png` shows the desktop; `tray.png` and `popup.png` show the private test app; `overlays` captures `launcher.png`, `clipboard.png`, `emoji.png`, `osd-volume.png`, `osd-brightness.png`, and `notifications.png`; `sidebars` captures `sidebar-left-home.png`, `sidebar-left-media.png`, `sidebar-right.png`, and `sidebar-right-dnd.png`. `settings` captures the wallpaper picker, sidebar preferences and session confirmation. Screenshots can contain your wallpaper and paths in logs; the entire `target/` tree is ignored. The test app is deliberately not Discord.
@@ -48,6 +49,7 @@ bash tests/nested.sh startup
 bash tests/nested.sh overlays-bench
 bash tests/nested.sh sidebars-bench
 bash tests/nested.sh settings-bench
+bash tests/nested.sh mixed-soak
 bash tests/measure.sh
 ```
 
@@ -57,4 +59,4 @@ The last command requires a real wallpaper path. Allow about 31 minutes. It reco
 
 The software renderer uses a [pinned two-line change to softbuffer](https://github.com/MalpenZibo/softbuffer/commit/8791db4844f58036bd25934f8133e11c31877933) for Wayland alpha, as used by [ashell](https://github.com/MalpenZibo/ashell). Keep the lockfile: newer keyboard prereleases are incompatible with iced_layershell 0.19.1. The tray uses system-tray for discovery and events, with targeted zbus calls for custom item paths, non-square icons and checking menu revisions before dispatch.
 
-[Checkpoint 1 design](docs/superpowers/specs/2026-12-30-core-design.md) · [Checkpoint 1 results](docs/checkpoint-1.md) · [Checkpoint 2 design](docs/superpowers/specs/2026-12-30-daily-overlays-design.md) · [Checkpoint 2 results](docs/checkpoint-2.md) · [Checkpoint 3 design](docs/superpowers/specs/2026-12-30-sidebars-design.md) · [Checkpoint 3 results](docs/checkpoint-3.md) · [Checkpoint 4 results](docs/checkpoint-4.md)
+[Checkpoint 1 design](docs/superpowers/specs/2026-12-30-core-design.md) · [Checkpoint 1 results](docs/checkpoint-1.md) · [Checkpoint 2 design](docs/superpowers/specs/2026-12-30-daily-overlays-design.md) · [Checkpoint 2 results](docs/checkpoint-2.md) · [Checkpoint 3 design](docs/superpowers/specs/2026-12-30-sidebars-design.md) · [Checkpoint 3 results](docs/checkpoint-3.md) · [Checkpoint 4 results](docs/checkpoint-4.md) · [Checkpoint 5 results](docs/checkpoint-5.md)

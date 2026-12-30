@@ -171,6 +171,8 @@ struct App {
     pending_capture: Option<PendingCapture>,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: First call in main() before Tokio or Iced spawns any threads.
+    unsafe { zura_rice_rs::session::tune_allocator() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("ctl") {
         let runtime = Session::preflight_runtime()?;

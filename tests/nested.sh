@@ -19,7 +19,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 printf 'swaybg_command -
 output * mode 1920x1080\nxwayland disable\ndefault_border none\n' > "$HOME/sway.conf"
-if [[ $2 == settings || $2 == settings-bench ]]; then
+if [[ $2 == settings || $2 == settings-bench || $2 == mixed-soak ]]; then
     printf '%s\n' 'bindsym Mod4+Escape exec "$XDG_RUNTIME_DIR/bin/zura-test-settings"' >> "$HOME/sway.conf"
 fi
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >"$out/bus.log" 2>&1 & bus=$!

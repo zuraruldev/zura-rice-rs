@@ -9,7 +9,7 @@ import subprocess
 import time
 import tomllib
 
-from measure import record
+from measure import mixed_soak, record
 from overlays_scenario import OUT, RUNTIME, capture, ctl, has_surface_pixels, status, type_keys, until
 
 
@@ -235,47 +235,55 @@ def run_settings():
     print('Private shortcut, settings, reload, simulated requests and capture passed.')
 
 
-def run_settings_bench():
-    output = OUT / 'settings-benchmark.jsonl'
+def mixed_cycle(cycle, background):
+    show('sidebar-left')
+    show('settings')
+    wait_for_choices()
+    select_first_image()
+    until(lambda: has_surface_pixels('660,470 100x60', BLUE_COLOR, 5500), 'mixed preview')
+    change_page('sidebar', 'Tab')
+    if cycle in (0, 24):
+        keys('Return')
+        until(lambda: CLOSED in status() and PREFS.exists() and
+              tomllib.loads(PREFS.read_text())['show_audio_toggle'] == (cycle == 0),
+              'sidebar preference committed')
+        show('session')
+    else:
+        change_page('session', 'Tab')
+    change_page('session', 'Return', confirm='lock')
+    for command in ('launcher', 'sidebar-right', 'emoji'):
+        show(command)
+    assert ctl('close') == 'ok'
 
-    def measure(phase, duration, interval):
-        metrics = record(PID, duration, interval)
-        passed = metrics['sampled_max_mib'] < 150 and metrics['cpu_percent'] < 1
-        line = json.dumps({'phase': phase, **metrics, 'pass': passed})
+    def restored():
+        current = status()
+        closed = (CLOSED, 'search=false', 'left=false', 'right=false', 'osd=false', 'popup=false')
+        return all(part in current for part in closed) and frame(SURFACES['emoji'][1]) == background
+
+    until(restored, 'desktop restored after mixed cycle')
+
+
+def run_settings_bench(*, soak=False):
+    output = OUT / ('mixed-soak.jsonl' if soak else 'settings-benchmark.jsonl')
+
+    def report(phase, metrics):
+        line = json.dumps({'phase': phase, **metrics})
         print(line, flush=True)
         with output.open('a', encoding='utf-8') as stream:
             print(line, file=stream)
-        return passed
 
-    measure('warmup', 5, .25)
-    before = measure('idle-before', 60, 1)
-    search_region = SURFACES['emoji'][1]
-    background = frame(search_region)
-    for cycle in range(25):
-        show('sidebar-left')
-        show('settings')
-        wait_for_choices()
-        keys('Down', 'Down')
-        until(lambda: has_surface_pixels('660,470 100x60', BLUE_COLOR, 5500), 'mixed preview')
-        change_page('sidebar', 'Tab')
-        if cycle in (0, 24):
-            keys('Return')
-            until(lambda: CLOSED in status() and PREFS.exists() and
-                  tomllib.loads(PREFS.read_text())['show_audio_toggle'] == (cycle == 0),
-                  'sidebar preference committed')
-            show('session')
-        else:
-            change_page('session', 'Tab')
-        change_page('session', 'Return', confirm='lock')
-        for command in ('launcher', 'sidebar-right', 'emoji'):
-            show(command)
-        assert ctl('close') == 'ok'
-        until(lambda: all(part in status() for part in (CLOSED, 'search=false', 'left=false',
-                                                        'right=false', 'osd=false', 'popup=false'))
-              and frame(search_region) == background,
-              'desktop restored after mixed cycle')
-    time.sleep(3)
-    after = measure('idle-after-cycles', 60, 1)
-    if not (before and after):
-        raise RuntimeError('Checkpoint 4 memory/CPU budget exceeded')
-    print('Checkpoint 4 mixed-cycle benchmark passed.')
+    def idle():
+        time.sleep(3)
+        return record(PID, 60, 1)
+
+    report('warmup', record(PID, 5, .25))
+    background = frame(SURFACES['emoji'][1])
+    results = []
+    for metrics in mixed_soak(lambda i: mixed_cycle(i, background), idle, batches=4 if soak else 1):
+        phase = ('idle-before' if not metrics['cycles']
+                 else f'idle-after-{metrics["cycles"]}' if soak else 'idle-after-cycles')
+        report(phase, metrics)
+        results.append(metrics)
+    if not all(row['pass'] for row in results):
+        raise RuntimeError('Mixed-cycle memory/CPU budget exceeded')
+    print('Mixed-cycle benchmark passed.')

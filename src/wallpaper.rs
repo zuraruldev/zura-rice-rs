@@ -21,6 +21,9 @@ pub fn fit_cover(img: DynamicImage, width: u32, height: u32) -> Result<RgbaImage
     } else {
         img.crop_imm((img.width() - w) / 2, (img.height() - h) / 2, w, h)
     };
+    if (cropped.width(), cropped.height()) == (width, height) {
+        return Ok(cropped.into_rgba8());
+    }
     Ok(cropped
         .resize_exact(width, height, FilterType::Triangle)
         .into_rgba8())

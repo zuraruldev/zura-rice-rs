@@ -1,0 +1,7 @@
+# Checkpoint 5: independent session trial
+
+Keep the working login entry, Quickshell and all system services intact. Keep the Rust preflight and power simulation intact. Do not test against the live session, ask for secrets, take a real authentication action, or install anything. Only interact with displays and test processes created by the private launcher.
+
+1. Reuse the mixed-use benchmark, with the same wallpaper, private hardware stubs and 60-second samples. Test 4 batches of 25, grouped in a single shell lifetime. Measure median PSS, sampled maximum and CPU; report baseline-to-25 separately from 25-to-100. Fail the 150 MiB / 1% budget in any idle window.
+2. Test rejection of nonprivate display paths. Launch a second Hyprland compositor on the private Sway display and check a real shortcut, keyboard focus, overlay dismissal, service ownership, clipboard isolation and clean teardown. Use a private home, configuration and bus; never choose a display by guessing. Check installed independent helpers without access to system services. If unavailable, document the exact failure; never weaken a session or authentication check.
+3. Verify the unchanged Rust shell and Python harness, review the diff and document results, limits and rollback. A disposable login account or VM with the user present is required for genuine authentication, power, suspend/resume, hardware changes and login rollback. A nested compositor cannot establish those guarantees.

@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
-from launch import private_env, wait_owned_group
+from launch import private_env, run, wait_owned_group
 
 
 @patch.dict(os.environ, {
@@ -16,7 +16,7 @@ from launch import private_env, wait_owned_group
 }, clear=True)
 class SettingsEnvironment(unittest.TestCase):
     def test_both_modes_use_private_wallpapers_stubs_and_capture_probes(self):
-        for mode in ('settings', 'settings-bench'):
+        for mode in ('settings', 'settings-bench', 'mixed-soak', 'hyprland'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 runtime = Path(tmp)
                 env = private_env(Path(__file__).resolve().parents[1], runtime, mode)
@@ -56,6 +56,18 @@ class SettingsEnvironment(unittest.TestCase):
             self.assertFalse(set(inherited) & {line.partition('=')[0] for line in lines})
             invalid = nested | {'WAYLAND_DISPLAY': '/host/wayland-0'}
             self.assertNotEqual(subprocess.run([helper], env=invalid).returncode, 0)
+
+
+    @patch('launch.private_env', return_value={})
+    @patch('launch.wait_owned_group', return_value=0)
+    @patch('launch.subprocess.Popen')
+    def test_run_routes_hyprland_mode_to_hyprland_trial(self, popen, _wait, _env):
+        with tempfile.TemporaryDirectory() as host_rt:
+            with patch.dict(os.environ, {'XDG_RUNTIME_DIR': host_rt}):
+                self.assertEqual(run('hyprland'), 0)
+                self.assertEqual(popen.call_args[0][0], ['/usr/bin/python3', 'tests/hyprland_trial.py'])
+                self.assertEqual(run('settings'), 0)
+                self.assertEqual(popen.call_args[0][0], ['/usr/bin/bash', 'tests/nested.sh', '--private', 'settings'])
 
 
 class Cleanup(unittest.TestCase):

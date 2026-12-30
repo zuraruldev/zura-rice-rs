@@ -71,3 +71,13 @@ def benchmark(cycle):
     report('final', final)
     if not (first['pass'] and final['pass']):
         raise RuntimeError('Resource budget exceeded')
+
+
+def mixed_soak(cycle, sample_idle, *, batches=4):
+    for batch in range(batches + 1):
+        if batch:
+            for index in range(25):
+                cycle(index)
+        metrics = sample_idle()
+        passed = metrics['sampled_max_mib'] < 150 and metrics['cpu_percent'] < 1
+        yield {**metrics, 'cycles': batch * 25, 'pass': passed}

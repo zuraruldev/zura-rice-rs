@@ -36,5 +36,27 @@ class Budget(unittest.TestCase):
         self.assertAlmostEqual(result['cpu_percent'], 1)
 
 
+class MixedSoak(unittest.TestCase):
+    def test_uses_one_hundred_cycles_and_reports_each_window(self):
+        from measure import mixed_soak
+        events = []
+        def sample_idle():
+            events.append('idle')
+            return {'pss_mib': 45, 'sampled_max_mib': 52, 'cpu_percent': 0.1}
+        rows = list(mixed_soak(events.append, sample_idle))
+        self.assertEqual([row['cycles'] for row in rows], [0, 25, 50, 75, 100])
+        self.assertEqual(events, ['idle'] + (list(range(25)) + ['idle']) * 4)
+        self.assertTrue(all(row['pass'] for row in rows))
+
+    def test_samples_peak_and_cpu_strictly(self):
+        from measure import mixed_soak
+        windows = iter([(40, 0.1), (150, 0.1), (40, 1), (149, 0.9), (90, 0)])
+        def sample_idle():
+            peak, cpu = next(windows)
+            return {'pss_mib': 40, 'sampled_max_mib': peak, 'cpu_percent': cpu}
+        rows = list(mixed_soak(lambda _: None, sample_idle))
+        self.assertEqual([r['pass'] for r in rows], [True, False, False, True, True])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -35,6 +35,10 @@ fn cover_crops_instead_of_stretching() {
     assert_eq!(fitted.dimensions(), (2, 2));
     assert_eq!(fitted[(0, 0)][0], 1);
     assert_eq!(fitted[(1, 1)][0], 2);
+    let exact = image::RgbImage::from_pixel(3, 2, image::Rgb([12, 34, 56]));
+    let preserved = fit_cover(exact.into(), 3, 2).unwrap();
+    assert_eq!(preserved.dimensions(), (3, 2));
+    assert_eq!(preserved[(0, 0)].0, [12, 34, 56, 255]);
     assert!(load(std::path::Path::new("no-such-image.png"), (1920, 1080)).is_err());
 }
 #[test]

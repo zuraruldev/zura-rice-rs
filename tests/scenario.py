@@ -231,12 +231,12 @@ def main():
             from overlays_scenario import run_overlays_bench
             run_overlays_bench()
             return
-        if sys.argv[1] in ('settings', 'settings-bench'):
+        if sys.argv[1] in ('settings', 'settings-bench', 'mixed-soak'):
             from settings_scenario import run_settings, run_settings_bench
             if sys.argv[1] == 'settings':
                 run_settings()
             else:
-                run_settings_bench()
+                run_settings_bench(soak=sys.argv[1] == 'mixed-soak')
             return
         if sys.argv[1] == 'sidebars':
             from sidebars_scenario import run_sidebars
