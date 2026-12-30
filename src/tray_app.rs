@@ -22,6 +22,7 @@ impl App {
 
     pub(crate) fn close(&mut self) -> Task<Message> {
         self.pointer_epoch += 1;
+        self.popup_entered = false;
         self.target = None;
         self.path.clear();
         let remove = self
@@ -66,6 +67,7 @@ impl App {
             IcedNewPopupSettings::new(self.bar, (238, h), (46, anchor_y as i32 - 2, 2, 2));
         self.target = Some(target.clone());
         self.popup = Some(id);
+        self.popup_entered = false;
         Task::batch([
             close_others,
             self.edge(Event::Open(self.revision)),

@@ -182,7 +182,7 @@ impl Panel {
     fn sidebar<'a>(&'a self, app: &'a App, enabled: bool) -> Element<'a, Message> {
         let mut body = column![
             text("Right sidebar").size(24).color(theme::INK),
-            text("Choose which extra controls appear beside the seven defaults.")
+            text("Open with Super + N (left sidebar: Super + A). Choose extra controls to show:")
                 .size(15)
                 .color(theme::INK_SECONDARY)
         ]

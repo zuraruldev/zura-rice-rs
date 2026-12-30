@@ -101,7 +101,7 @@ pub fn menu(app: &App) -> Element<'_, Message> {
             .height(Fill)
             .style(surface),
     )
-    .on_enter(Message::Enter)
-    .on_exit(Message::Leave)
+    .on_enter(Message::PopupEnter)
+    .on_exit(Message::PopupLeave)
     .into()
 }

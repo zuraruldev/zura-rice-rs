@@ -130,7 +130,7 @@ def main():
     sys_env = base_env | {'PATH': '/usr/bin:/bin'}
     sys_env.pop('LD_LIBRARY_PATH', None)
 
-    bus = sysbus = kwin = hypr = shell = mpris = idle = lock = bus_conn = None
+    bus = sysbus = kwin = hypr = shell = mpris = idle = lock = bus_conn = tray_peer = seat = None
     with tempfile.TemporaryDirectory(prefix='zh', dir='/tmp') as htmp, ExitStack() as stack:
         hrt = Path(htmp)
         hrt.chmod(0o700)
@@ -473,6 +473,64 @@ def main():
                   'close-before-capture on Hyprland')
             print('Hyprland sidebars, real playerctl + MPRIS2, and close-before-capture verified.', flush=True)
 
+            # 7b. Real Hyprland tray right-click popup stability (>400ms wait) + Quit click
+            tray_env = shell_env | {'ZURA_OUT': str(out)}
+            tray_events = out / 'events'
+            tray_peer = subprocess.Popen(
+                [sys.executable, 'tests/fixture.py'],
+                env=tray_env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            until(lambda: tray_events.exists() and 'registered' in tray_events.read_text(),
+                  'tray fixture registered on Hyprland')
+            seat = subprocess.Popen(
+                [str(root / 'target/release/examples/test_seat')],
+                env=tray_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+            assert seat.stdout.readline().strip() == 'ready', 'test_seat failed on Hyprland'
+
+            def seat_cmd(cmd):
+                seat.stdin.write(cmd + '\n')
+                seat.stdin.flush()
+                assert seat.stdout.readline().strip() == 'ok', f'seat command failed: {cmd}'
+
+            seat_cmd('move 640 420')
+            seat_cmd('move 1 1054')
+
+            def tray_icon_rendered():
+                frame = subprocess.check_output(
+                    ['/usr/bin/grim', '-g', '16,1048 14x10', '-t', 'ppm', '-'],
+                    env=shell_env, timeout=4,
+                )
+                return b'\x00\xdc\xb4' in frame
+
+            until(tray_icon_rendered, 'tray bar icon rendered on Hyprland edge hover')
+            seat_cmd('move 24 1054')
+            time.sleep(.05)
+            seat_cmd('press 273')
+            time.sleep(.05)
+            seat_cmd('release 273')
+            until(lambda: 'popup=true' in status() and 'open 0' in tray_events.read_text(),
+                  'tray right-click opened popup on Hyprland')
+            # Wait >450ms without moving into popup to verify Hyprland grab-leave does not auto-close it
+            time.sleep(.45)
+            assert 'popup=true' in status(), f'tray popup vanished after right-click on Hyprland: {status()}'
+            # Move into popup and click Quit (4th visible row in fixture menu, below submenu/toggle/disabled)
+            seat_cmd('move 130 1004')
+            time.sleep(.1)
+            seat_cmd('press 272')
+            seat_cmd('release 272')
+            tray_peer.wait(timeout=5)
+            assert 'clicked 41' in tray_events.read_text(), (
+                f'Quit click not delivered on Hyprland: {tray_events.read_text()}'
+            )
+            until(lambda: 'popup=false' in status(), 'tray popup closed after Quit on Hyprland')
+            tray_peer = None
+            stop_group(seat)
+            seat = None
+            print('Hyprland tray right-click popup stability and Quit click verified.', flush=True)
+
             # 8. Independent hypridle + hyprlock on nested Hyprland surviving shell stop
             idle_fired = rt / 'idle-fired'
             lock_conf = rt / 'home/hyprlock.conf'
@@ -527,7 +585,7 @@ def main():
         finally:
             if bus_conn is not None:
                 bus_conn.close()
-            for proc in (lock, idle, mpris, shell, hypr, kwin, sysbus, bus):
+            for proc in (lock, idle, seat, tray_peer, mpris, shell, hypr, kwin, sysbus, bus):
                 stop_group(proc)
 
 

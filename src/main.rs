@@ -75,6 +75,8 @@ enum Message {
     Back,
     Enter,
     Leave,
+    PopupEnter,
+    PopupLeave,
     LeftBoth(u64),
     Dismiss,
     Sent(Result<bus::Refresh, String>),
@@ -141,6 +143,7 @@ struct App {
     desktop: Option<Id>,
     bar: Id,
     popup: Option<Id>,
+    popup_entered: bool,
     search_win: Option<Id>,
     osd_win: Option<Id>,
     notif_win: Option<Id>,
@@ -241,6 +244,7 @@ impl App {
             desktop: None,
             bar,
             popup: None,
+            popup_entered: false,
             search_win: None,
             osd_win: None,
             notif_win: None,
@@ -522,15 +526,33 @@ impl App {
                 self.pointer_epoch += 1;
                 return self.edge(Event::Enter(!self.items.is_empty()));
             }
-            Message::Leave if self.popup.is_some() => {
-                // Crossing into the other surface delivers Leave before Enter.
+            Message::PopupEnter if self.popup.is_some() => {
+                self.popup_entered = true;
+                self.pointer_epoch += 1;
+            }
+            Message::PopupLeave if self.popup.is_some() => {
                 let epoch = self.pointer_epoch;
                 return Task::perform(
-                    async { tokio::time::sleep(std::time::Duration::from_millis(200)).await },
+                    async { tokio::time::sleep(std::time::Duration::from_millis(250)).await },
                     move |()| Message::LeftBoth(epoch),
                 );
             }
-            Message::LeftBoth(epoch) if epoch == self.pointer_epoch && self.popup.is_some() => {
+            Message::Leave if self.popup.is_some() => {
+                // Hyprland sends wl_pointer.leave on the parent bar as soon as xdg_popup.grab
+                // runs while the cursor is still on the tray icon. Only auto-hide after the
+                // pointer has actually entered the popup.
+                if !self.popup_entered {
+                    return Task::none();
+                }
+                let epoch = self.pointer_epoch;
+                return Task::perform(
+                    async { tokio::time::sleep(std::time::Duration::from_millis(250)).await },
+                    move |()| Message::LeftBoth(epoch),
+                );
+            }
+            Message::LeftBoth(epoch)
+                if epoch == self.pointer_epoch && self.popup.is_some() && self.popup_entered =>
+            {
                 return self.close();
             }
             Message::Leave => return self.edge(Event::Leave),

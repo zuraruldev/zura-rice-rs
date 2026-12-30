@@ -26,10 +26,18 @@ fn crossing_to_popup_invalidates_pending_hide() {
     let mut app = app();
     app.popup = Some(Id::unique());
     app.state = TrayState::Menu(42);
+    // Grab-induced Leave on the bar before entering the popup must not dismiss the menu.
     let epoch = app.pointer_epoch;
     let _ = app.update(Message::Leave);
-    let _ = app.update(Message::Enter);
     let _ = app.update(Message::LeftBoth(epoch));
+    assert!(app.popup.is_some());
+
+    // Entering the popup arms leave-both dismissal; crossing back to the bar cancels it.
+    let _ = app.update(Message::PopupEnter);
+    let entered_epoch = app.pointer_epoch;
+    let _ = app.update(Message::PopupLeave);
+    let _ = app.update(Message::Enter);
+    let _ = app.update(Message::LeftBoth(entered_epoch));
     assert!(app.popup.is_some());
     let _ = app.update(Message::LeftBoth(app.pointer_epoch));
     assert!(app.popup.is_none());
