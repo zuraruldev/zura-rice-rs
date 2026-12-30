@@ -28,9 +28,12 @@ def sway(command):
     subprocess.run(['swaymsg', '-s', str(IPC), '-q', command], check=True)
 
 
-def click_at(x, y):
+def click_at(x, y, *, hover_ready=None):
     sway(f'seat seat0 cursor set {x} {y}')
-    time.sleep(.08)
+    if hover_ready:
+        until(hover_ready, 'button rendered under pointer')
+    else:
+        time.sleep(.08)
     sway('seat seat0 cursor press button1')
     sway('seat seat0 cursor release button1')
 
@@ -125,7 +128,8 @@ def run_sidebars():
         capture('sidebar-left-media')
 
         # Click PlayPause button (approx x=122, y=242 inside 10..390 left panel)
-        click_at(125, 240)
+        click_at(125, 240, hover_ready=lambda: has_surface_pixels(
+            '90,224 80x34', bytes.fromhex('f5f5f5'), 300))
         until(lambda: 'PlayPause:Paused' in mpris_log.read_text(),
               'MPRIS PlayPause invoked from Left Sidebar Media page')
         click_at(198, 240)

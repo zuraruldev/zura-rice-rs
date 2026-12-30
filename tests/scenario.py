@@ -231,6 +231,13 @@ def main():
             from overlays_scenario import run_overlays_bench
             run_overlays_bench()
             return
+        if sys.argv[1] in ('settings', 'settings-bench'):
+            from settings_scenario import run_settings, run_settings_bench
+            if sys.argv[1] == 'settings':
+                run_settings()
+            else:
+                run_settings_bench()
+            return
         if sys.argv[1] == 'sidebars':
             from sidebars_scenario import run_sidebars
             run_sidebars()

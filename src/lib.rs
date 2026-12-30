@@ -4,6 +4,7 @@ pub mod config;
 pub mod ipc;
 pub mod notifications;
 pub mod osd;
+pub mod preferences;
 pub mod search;
 pub mod session;
 pub mod sidebar;

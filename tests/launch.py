@@ -10,6 +10,11 @@ import tempfile
 import time
 
 
+SETTINGS_MODES = ('settings', 'settings-bench')
+SIDEBAR_MODES = ('sidebars', 'sidebars-bench', *SETTINGS_MODES)
+OVERLAY_MODES = ('overlays', 'overlays-bench', *SIDEBAR_MODES)
+
+
 def wait_owned_group(child):
     # Preserve ownership of the PGID until every signal has been sent.
     try:
@@ -56,14 +61,16 @@ def private_env(root, runtime, mode='smoke'):
         link = runtime / 'home' / ('background' + source.suffix)
         link.symlink_to(source)
         lines.append('wallpaper = ' + json.dumps(str(link), ensure_ascii=False))
-    if mode in ('overlays', 'overlays-bench', 'sidebars', 'sidebars-bench'):
+    if mode in OVERLAY_MODES:
         probe = str(root / 'tests/capture_probe.py')
         lines.append('snip_command = ' + json.dumps(['/usr/bin/python3', probe, 'snip']))
         lines.append('color_picker_command = ' + json.dumps(['/usr/bin/python3', probe, 'picker']))
-    if mode in ('sidebars', 'sidebars-bench'):
+    if mode in SIDEBAR_MODES:
         stub_bin = _install_sidebar_stubs(runtime)
         env['PATH'] = f"{stub_bin}:{env['PATH']}"
         lines.append('inhibit_command = ' + json.dumps(['/usr/bin/sleep', '300']))
+    if mode in SETTINGS_MODES:
+        _install_settings_fixtures(runtime, env)
     if lines:
         config_dir = runtime / 'config/zura-rice-rs'
         config_dir.mkdir(mode=0o700)
@@ -71,6 +78,32 @@ def private_env(root, runtime, mode='smoke'):
         cfg.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         cfg.chmod(0o600)
     return env
+
+
+def _install_settings_fixtures(runtime, env):
+    pictures = runtime / 'home/Pictures'
+    pictures.mkdir(mode=0o700)
+    walls = pictures / 'Wallpapers'
+    walls.mkdir(mode=0o700)
+    blue = subprocess.check_output([
+        'magick', '-size', '384x216', 'xc:#184574', 'PNG24:-',
+    ], env=env)
+    for name, data in (('Blue.png', blue), ('Slate.png', b'not a PNG')):
+        image = walls / name
+        image.write_bytes(data)
+        image.chmod(0o600)
+
+    helper = runtime / 'bin/zura-test-settings'
+    helper.write_text("""#!/bin/sh
+set -eu
+unset SWAYSOCK I3SOCK DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE
+case "$WAYLAND_DISPLAY" in
+    wayland-[0-9]) export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
+    *) exit 1 ;;
+esac
+exec "$ZURA_BINARY" ctl settings
+""", encoding='utf-8')
+    helper.chmod(0o700)
 
 
 def _install_sidebar_stubs(runtime):
@@ -212,7 +245,7 @@ def interrupted(_signum, _frame):
 
 
 def run(mode):
-    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect', 'overlays', 'overlays-bench', 'sidebars', 'sidebars-bench'):
+    if mode not in ('probe', 'startup', 'smoke', 'tray', 'edge', 'bench', 'reconnect', *OVERLAY_MODES):
         raise ValueError('unknown test scenario')
     root = Path(__file__).resolve().parents[1]
     (root / 'target').mkdir(exist_ok=True)

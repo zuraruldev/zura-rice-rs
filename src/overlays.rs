@@ -36,6 +36,7 @@ impl App {
     pub(crate) fn is_overlay_or_retired(&self, id: Id) -> bool {
         id == self.bar
             || self.popup == Some(id)
+            || self.settings_id() == Some(id)
             || self.search_win == Some(id)
             || self.osd_win == Some(id)
             || self.notif_win == Some(id)
@@ -48,6 +49,7 @@ impl App {
         Task::batch([
             self.close(),
             self.close_search(),
+            self.close_settings(),
             self.close_left_sidebar(),
             self.close_right_sidebar(),
             self.hide_osd(),
@@ -69,6 +71,20 @@ impl App {
             }
             Command::Emoji => {
                 let task = self.toggle_search(SearchMode::Emoji);
+                req.responder.respond("ok");
+                task
+            }
+            Command::Settings | Command::Session => {
+                if self.capture.is_active() || self.saving_settings {
+                    req.responder.respond("err: busy");
+                    return Task::none();
+                }
+                let page = if req.command == Command::Settings {
+                    crate::Page::Wallpaper
+                } else {
+                    crate::Page::Session
+                };
+                let task = self.open_settings(page);
                 req.responder.respond("ok");
                 task
             }
@@ -132,7 +148,7 @@ impl App {
             }
             Command::Status => {
                 let status = format!(
-                    "search={} mode={} osd={} notifications={} popup={} left={} right={} dnd={} capture={}",
+                    "search={} mode={} osd={} notifications={} popup={} left={} right={} dnd={} capture={} {}",
                     self.search.is_open(),
                     self.search.mode().label(),
                     self.osd.active.is_some(),
@@ -142,6 +158,7 @@ impl App {
                     self.right_sidebar.is_open(),
                     self.notifications.is_dnd(),
                     self.capture.is_active(),
+                    self.settings_status(),
                 );
                 req.responder.respond(status);
                 Task::none()
@@ -162,6 +179,7 @@ impl App {
         }
         let close_others = Task::batch([
             self.close(),
+            self.close_settings(),
             self.close_left_sidebar(),
             self.close_right_sidebar(),
         ]);
@@ -524,6 +542,7 @@ impl App {
         }
         let mut waiting: Vec<Id> = [
             self.popup,
+            self.settings_id(),
             self.search_win,
             self.osd_win,
             self.notif_win,

@@ -2,7 +2,7 @@ use super::*;
 use zura_rice_rs::notifications::model::{IncomingNotification, Urgency};
 use zura_rice_rs::sidebar::model::{LeftPage, QuickToggleId};
 
-fn app() -> App {
+pub(crate) fn app() -> App {
     App::new(PathBuf::from("/tmp/zura-unit.sock")).0
 }
 
@@ -256,4 +256,75 @@ fn retired_overlay_resize_cannot_become_desktop() {
     let _ = app.update(Message::Resize(search_id, iced::Size::new(560., 440.)));
     assert_eq!(app.desktop, None);
     assert_eq!(app.size, (1920, 1080));
+}
+
+#[test]
+fn settings_release_focus_and_wait_for_capture_acknowledgement() {
+    use crate::settings::{Input, Page};
+    let mut app = app();
+    let _ = app.open_search(SearchMode::Clipboard);
+    let _ = app.open_settings(Page::Wallpaper);
+    assert!(!app.search.is_open());
+    let id = app.settings.as_ref().unwrap().id;
+    let _ = app.update(Message::Resize(id, iced::Size::new(740., 500.)));
+    assert_eq!(app.desktop, None);
+    let _ = app.update(Message::CycleOverlayTab(id));
+    assert_eq!(app.settings.as_ref().unwrap().page, Page::Sidebar);
+    let _ = app.open_right_sidebar();
+    assert!(app.settings.is_none());
+    let _ = app.open_settings(Page::Session);
+    assert!(app.right_win.is_none());
+    let id = app.settings.as_ref().unwrap().id;
+    let _ = app.update(Message::SettingsInput(id, Input::Activate));
+    assert!(app.settings.as_ref().unwrap().pending.is_some());
+    let _ = app.update(Message::Dismiss);
+    assert!(app.settings.as_ref().unwrap().pending.is_none());
+    let _ = app.start_capture(false);
+    assert!(app.settings.is_none());
+    assert!(app.pending_capture.as_ref().unwrap().waiting.contains(&id));
+    let _ = app.open_settings(Page::Session);
+    assert!(app.settings.is_none());
+}
+
+#[test]
+fn late_settings_events_cannot_change_a_reopened_panel() {
+    use crate::settings::{Input, Page};
+    let mut app = app();
+    let _ = app.open_settings(Page::Session);
+    let old = app.settings.as_ref().unwrap().id;
+    let _ = app.update(Message::Closed(old));
+    let _ = app.open_settings(Page::Session);
+    let _ = app.update(Message::SettingsInput(old, Input::Activate));
+    let _ = app.update(Message::SettingsChoices(old, Ok(vec!["old.png".into()])));
+    let panel = app.settings.as_ref().unwrap();
+    assert!(panel.pending.is_none());
+    assert!(panel.files.is_empty());
+    let _ = app.open_search(SearchMode::Apps);
+    assert!(app.settings.is_none());
+}
+
+#[test]
+fn saving_blocks_accidental_dismissal_and_defers_reload() {
+    let mut app = app();
+    let _ = app.open_settings(Page::Sidebar);
+    let id = app.settings_id().unwrap();
+    let _ = app.settings_input(id, Input::Activate);
+    let _ = app.update(Message::Dismiss);
+    assert_eq!(app.settings_id(), Some(id));
+    let _ = app.update(Message::Reload);
+    assert!(app.reload_pending);
+    let _ = app.settings_saved(Err("write failed"));
+    assert!(!app.reload_pending && !app.saving_settings);
+}
+
+#[test]
+fn wallpaper_errors_do_not_hide_session_or_sidebar_hints() {
+    let mut app = app();
+    let _ = app.open_settings(Page::Wallpaper);
+    let id = app.settings_id().unwrap();
+    let _ = app.settings_input(id, Input::Page(Page::Session));
+    let _ = app.update(Message::SettingsChoices(id, Err("unavailable".into())));
+    assert!(app.settings.as_ref().unwrap().notice().is_none());
+    let _ = app.settings_input(id, Input::Page(Page::Wallpaper));
+    assert!(app.settings.as_ref().unwrap().notice().is_some());
 }

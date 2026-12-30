@@ -13,6 +13,8 @@ use iced::{
 };
 
 pub struct RightCallbacks<M> {
+    pub on_settings: M,
+    pub on_session: M,
     pub on_reload: M,
     pub on_close: M,
     pub on_toggle: fn(QuickToggleId) -> M,
@@ -36,7 +38,7 @@ pub fn view<'a, M: Clone + 'a>(
     show_game_mode_toggle: bool,
     cb: RightCallbacks<M>,
 ) -> Element<'a, M> {
-    let header = header_card(&state.system, cb.on_reload.clone(), cb.on_close.clone());
+    let header = header_card(&state.system, &cb);
     let toggles = quick_toggles_card(
         &state.system,
         show_audio_toggle,
@@ -62,8 +64,7 @@ pub fn view<'a, M: Clone + 'a>(
 
 fn header_card<'a, M: Clone + 'a>(
     system: &'a SidebarSystemState,
-    on_reload: M,
-    on_close: M,
+    cb: &RightCallbacks<M>,
 ) -> Element<'a, M> {
     let info = column![
         text(&system.user_host).size(14).color(theme::INK),
@@ -75,18 +76,30 @@ fn header_card<'a, M: Clone + 'a>(
 
     let reload_btn = button(text("Reload").size(12))
         .padding([5, 10])
-        .on_press(on_reload)
+        .on_press(cb.on_reload.clone())
         .style(subtle_btn);
 
     let close_btn = button(text("×").size(14))
         .padding([5, 10])
-        .on_press(on_close)
+        .on_press(cb.on_close.clone())
         .style(subtle_btn);
 
+    let link = |label, action| {
+        button(text(label).size(12))
+            .padding([5, 7])
+            .on_press(action)
+            .style(subtle_btn)
+    };
     container(
-        row![info, Space::new().width(Fill), reload_btn, close_btn]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        row![
+            container(info).width(Fill).height(36).clip(true),
+            link("Settings", cb.on_settings.clone()),
+            link("Session", cb.on_session.clone()),
+            reload_btn,
+            close_btn
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .padding([10, 12])
     .width(Fill)

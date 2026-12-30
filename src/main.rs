@@ -3,6 +3,7 @@ mod desktop;
 mod main_tests;
 mod overlays;
 mod panel;
+mod settings;
 mod sidebars;
 mod tray_app;
 use iced::{
@@ -16,6 +17,7 @@ use iced_layershell::{
     settings::{LayerShellSettings, Settings},
     to_layer_message,
 };
+use settings::{Input, Page, Panel, Saved};
 use std::{collections::VecDeque, path::PathBuf};
 use zura_rice_rs::{
     actions::CaptureState,
@@ -52,6 +54,11 @@ use zura_rice_rs::{
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 enum Message {
+    SettingsInput(Id, Input),
+    OpenSettings(Page),
+    SettingsChoices(Id, Result<Vec<PathBuf>, String>),
+    SettingsPreview(Id, u64, Result<Handle, &'static str>),
+    SettingsSaved(Result<Box<Saved>, &'static str>),
     Tick(ClockFace),
     Reload,
     Exit,
@@ -72,9 +79,9 @@ enum Message {
     Ipc(IpcRequest),
     SearchInput(String),
     SearchSubmit,
-    SearchKeySubmit(Id),
+    OverlaySubmit(Id),
     SearchMode(SearchMode),
-    SearchMove(Id, isize),
+    OverlayMove(Id, isize),
     SearchActivate(usize),
     SearchDelete(usize),
     SearchDeleteSelected(Id),
@@ -134,6 +141,9 @@ struct App {
     search_win: Option<Id>,
     osd_win: Option<Id>,
     notif_win: Option<Id>,
+    settings: Option<Panel>,
+    saving_settings: bool,
+    reload_pending: bool,
     left_win: Option<Id>,
     right_win: Option<Id>,
     retired_windows: VecDeque<Id>,
@@ -253,7 +263,7 @@ impl App {
         let mut app = Self {
             socket_path,
             size: (1920, 1080),
-            config: Config::read().unwrap_or_else(|err| {
+            config: zura_rice_rs::preferences::startup_config().unwrap_or_else(|err| {
                 eprintln!("{err}");
                 Config::default()
             }),
@@ -266,6 +276,9 @@ impl App {
             search_win: None,
             osd_win: None,
             notif_win: None,
+            settings: None,
+            saving_settings: false,
+            reload_pending: false,
             left_win: None,
             right_win: None,
             retired_windows: VecDeque::new(),
@@ -319,21 +332,30 @@ impl App {
             Subscription::run(notifications::dbus::serve).map(Message::Notification),
             iced::event::listen_with(|event, status, id| match event {
                 IcedEvent::Keyboard(KeyPressed {
+                    key: Key::Named(Named::ArrowLeft | Named::ArrowRight),
+                    modified_key,
+                    ..
+                }) => Some(Message::SettingsInput(
+                    id,
+                    Input::Accept(modified_key == Key::Named(Named::ArrowRight)),
+                )),
+                IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::Escape),
                     ..
                 }) => Some(Message::Dismiss),
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::Enter),
+                    repeat: false,
                     ..
-                }) if status == iced::event::Status::Ignored => Some(Message::SearchKeySubmit(id)),
+                }) if status == iced::event::Status::Ignored => Some(Message::OverlaySubmit(id)),
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::ArrowUp),
                     ..
-                }) => Some(Message::SearchMove(id, -1)),
+                }) => Some(Message::OverlayMove(id, -1)),
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::ArrowDown),
                     ..
-                }) => Some(Message::SearchMove(id, 1)),
+                }) => Some(Message::OverlayMove(id, 1)),
                 IcedEvent::Keyboard(KeyPressed {
                     key: Key::Named(Named::Tab),
                     modifiers,
@@ -359,7 +381,9 @@ impl App {
         ])
     }
     fn view(&self, id: Id) -> Element<'_, Message> {
-        if self.bar == id {
+        if let Some(panel) = self.settings.as_ref().filter(|panel| panel.id == id) {
+            panel.view(self)
+        } else if self.bar == id {
             panel::bar(self)
         } else if self.popup == Some(id) {
             panel::menu(self)
@@ -407,6 +431,8 @@ impl App {
                 self.config.show_audio_toggle,
                 self.config.show_game_mode_toggle,
                 sidebar::right_view::RightCallbacks {
+                    on_settings: Message::OpenSettings(Page::Wallpaper),
+                    on_session: Message::OpenSettings(Page::Session),
                     on_reload: Message::Reload,
                     on_close: Message::RightSidebarClose,
                     on_toggle: Message::RightSidebarToggle,
@@ -452,6 +478,26 @@ impl App {
     }
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::SettingsInput(id, input) => return self.settings_input(id, input),
+            Message::OpenSettings(page) => return self.open_settings(page),
+            Message::SettingsChoices(id, choices) => {
+                if let Some(p) = self.settings.as_mut().filter(|p| p.id == id) {
+                    p.set_choices(choices, self.config.wallpaper.as_ref());
+                }
+            }
+            Message::SettingsPreview(id, epoch, res) => {
+                return self.settings_preview(id, epoch, res);
+            }
+            Message::SettingsSaved(res) => return self.settings_saved(res),
+            Message::OverlaySubmit(id) if self.settings_id() == Some(id) => {
+                return self.settings_input(id, Input::Activate);
+            }
+            Message::OverlayMove(id, delta) if self.settings_id() == Some(id) => {
+                return self.settings_input(id, Input::Move(delta));
+            }
+            Message::CycleOverlayTab(id) if self.settings_id() == Some(id) => {
+                return self.settings_input(id, Input::Next);
+            }
             Message::Resize(id, _) if self.search_win == Some(id) => {
                 return operation::focus(search::view::INPUT_ID);
             }
@@ -463,7 +509,12 @@ impl App {
                 let size = (size.width as u32, size.height as u32);
                 if size != self.size && size.0 > 0 && size.1 > 0 {
                     self.size = size;
-                    return Task::batch([self.close(), self.close_search(), self.load()]);
+                    return Task::batch([
+                        self.close(),
+                        self.close_search(),
+                        self.close_settings(),
+                        self.load(),
+                    ]);
                 }
             }
             Message::Exit => {
@@ -471,10 +522,12 @@ impl App {
                 return iced::exit();
             }
             Message::Tick(face) => self.face = face,
-            Message::Reload => match Config::read() {
+            Message::Reload if self.saving_settings => self.reload_pending = true,
+            Message::Reload => match zura_rice_rs::preferences::read_config() {
                 Ok(config) => {
                     self.config = config;
-                    return self.load();
+                    eprintln!("settings: reloaded");
+                    return Task::batch([self.close_settings(), self.load()]);
                 }
                 Err(e) => eprintln!("{e}"),
             },
@@ -484,6 +537,7 @@ impl App {
             Message::Items(items) => return self.items(items),
             Message::Enter => {
                 if self.capture.is_active()
+                    || self.settings.is_some()
                     || self.left_sidebar.is_open()
                     || self.right_sidebar.is_open()
                     || self.search.is_open()
@@ -505,6 +559,17 @@ impl App {
                 return self.close();
             }
             Message::Leave => return self.edge(Event::Leave),
+            Message::Dismiss if self.saving_settings && self.settings.is_some() => {
+                return Task::none();
+            }
+            Message::Dismiss if self.settings.is_some() => {
+                if let Some(p) = &self.settings
+                    && p.pending.is_some()
+                {
+                    return self.settings_input(p.id, Input::Cancel);
+                }
+                return self.close_settings();
+            }
             Message::Dismiss => {
                 return Task::batch([
                     self.close(),
@@ -514,6 +579,9 @@ impl App {
                 ]);
             }
             Message::Closed(id) => {
+                if self.settings_id() == Some(id) {
+                    self.settings = None;
+                }
                 self.retired_windows.retain(|&w| w != id);
                 let mut tasks = Vec::new();
                 if self.popup == Some(id) {
@@ -577,13 +645,11 @@ impl App {
             Message::Ipc(req) => return self.handle_ipc(req),
             Message::SearchInput(query) => self.search.set_query(query),
             Message::SearchSubmit if self.search.is_open() => return self.activate_search(None),
-            Message::SearchKeySubmit(id)
-                if self.search_win == Some(id) && self.search.is_open() =>
-            {
+            Message::OverlaySubmit(id) if self.search_win == Some(id) && self.search.is_open() => {
                 return self.activate_search(None);
             }
             Message::SearchMode(mode) => return self.switch_search_mode(mode),
-            Message::SearchMove(id, delta)
+            Message::OverlayMove(id, delta)
                 if self.search_win == Some(id) && self.search.is_open() =>
             {
                 self.search.move_selection(delta);

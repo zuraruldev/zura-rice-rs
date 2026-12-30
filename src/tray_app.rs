@@ -50,6 +50,7 @@ impl App {
         }
         let target = item.target.clone();
         let close_others = Task::batch([
+            self.close_settings(),
             self.close_search(),
             self.close_left_sidebar(),
             self.close_right_sidebar(),

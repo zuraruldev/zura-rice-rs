@@ -38,6 +38,8 @@ fn ipc_commands_roundtrip_and_parse_args() {
         (vec!["clipboard"], Command::Clipboard),
         (vec!["emoji"], Command::Emoji),
         (vec!["sidebar-left"], Command::SidebarLeft),
+        (vec!["settings"], Command::Settings),
+        (vec!["session"], Command::Session),
         (vec!["sidebar-right"], Command::SidebarRight),
         (vec!["dnd"], Command::ToggleDnd),
         (vec!["close"], Command::Close),
@@ -229,4 +231,17 @@ fn ipc_client_rejects_eof_without_reply_and_non_sockets() {
         assert!(send(&sock, &Command::Status).await.is_err());
         dropper.await.unwrap();
     });
+}
+
+#[test]
+fn ipc_cannot_select_files_or_confirm_session_actions() {
+    for bad in [
+        "settings /foo.png",
+        "session lock",
+        "shutdown",
+        "session confirm",
+        "settings reboot",
+    ] {
+        assert!(Command::parse(bad).is_err());
+    }
 }

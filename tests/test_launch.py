@@ -1,7 +1,61 @@
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
-from launch import wait_owned_group
+from launch import private_env, wait_owned_group
+
+
+@patch.dict(os.environ, {
+    'WAYLAND_DISPLAY': 'wayland-0', 'XDG_RUNTIME_DIR': '/host',
+    'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/host/bus', 'SWAYSOCK': '/host/sway',
+}, clear=True)
+class SettingsEnvironment(unittest.TestCase):
+    def test_both_modes_use_private_wallpapers_stubs_and_capture_probes(self):
+        for mode in ('settings', 'settings-bench'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                runtime = Path(tmp)
+                env = private_env(Path(__file__).resolve().parents[1], runtime, mode)
+                self.assertNotIn('SWAYSOCK', env)
+                self.assertNotIn('WAYLAND_DISPLAY', env)
+                self.assertEqual(env['PATH'].split(':')[0], str(runtime / 'bin'))
+                self.assertTrue((runtime / 'bin/wpctl').is_file())
+                cfg = runtime / 'config/zura-rice-rs/config.toml'
+                config = tomllib.loads(cfg.read_text())
+                self.assertEqual(config['snip_command'][-1], 'snip')
+                self.assertEqual(config['color_picker_command'][-1], 'picker')
+                walls = runtime / 'home/Pictures/Wallpapers'
+                for folder in (walls.parent, walls, cfg.parent, runtime / 'bin'):
+                    self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+                self.assertEqual(sorted(p.name for p in walls.iterdir()), ['Blue.png', 'Slate.png'])
+                pixel = subprocess.check_output([
+                    'magick', str(walls / 'Blue.png'), '-crop', '1x1+0+0', '-depth', '8', 'rgb:-',
+                ], env=env)
+                self.assertEqual(pixel, bytes.fromhex('184574'))
+                self.assertFalse((walls / 'Slate.png').read_bytes().startswith(b'\x89PNG'))
+
+    def test_shortcut_only_targets_nested_display_with_fixed_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            env = private_env(Path(__file__).resolve().parents[1], runtime, 'settings')
+            binary = runtime / 'fake shell'
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nenv\n')
+            binary.chmod(0o700)
+            inherited = ('SWAYSOCK', 'I3SOCK', 'DISPLAY', 'WAYLAND_SOCKET', 'HYPRLAND_INSTANCE_SIGNATURE')
+            nested = env | dict.fromkeys(inherited, 'private-ipc') | {
+                'WAYLAND_DISPLAY': 'wayland-0', 'ZURA_BINARY': str(binary),
+            }
+            helper = runtime / 'bin/zura-test-settings'
+            lines = subprocess.check_output([helper], env=nested, text=True).splitlines()
+            self.assertEqual(lines[:2], ['ctl', 'settings'])
+            self.assertIn(f'WAYLAND_DISPLAY={runtime}/wayland-0', lines)
+            self.assertFalse(set(inherited) & {line.partition('=')[0] for line in lines})
+            invalid = nested | {'WAYLAND_DISPLAY': '/host/wayland-0'}
+            self.assertNotEqual(subprocess.run([helper], env=invalid).returncode, 0)
 
 
 class Cleanup(unittest.TestCase):

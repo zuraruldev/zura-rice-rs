@@ -22,6 +22,7 @@ impl App {
         }
         let close_others = Task::batch([
             self.close(),
+            self.close_settings(),
             self.close_search(),
             self.close_right_sidebar(),
         ]);
@@ -73,8 +74,12 @@ impl App {
         if self.capture.is_active() {
             return Task::none();
         }
-        let close_others =
-            Task::batch([self.close(), self.close_search(), self.close_left_sidebar()]);
+        let close_others = Task::batch([
+            self.close(),
+            self.close_settings(),
+            self.close_search(),
+            self.close_left_sidebar(),
+        ]);
         self.right_sidebar.open(Local::now().date_naive());
         self.right_sidebar.system.caffeine_active = self.inhibitor.is_active();
         self.brightness_dragging = false;

@@ -206,7 +206,9 @@ def run_clipboard_checks():
     type_keys('-k', 'Tab')
     until(lambda: 'search=true mode=Clipboard' in status(), 'Tab switched Apps -> Clipboard')
     type_keys('-k', 'Tab')
-    until(lambda: 'search=true mode=Emoji' in status(), 'Tab switched Clipboard -> Emoji')
+    until(lambda: 'search=true mode=Emoji' in status()
+          and has_surface_pixels('848,118 57x42', bytes.fromhex('ebebeb'), 400),
+          'Tab switched Clipboard -> Emoji and rendered the active tab')
     type_keys('-k', 'Escape')
     until(lambda: 'search=false' in status(), 'closed after Tab cycle')
 
@@ -256,7 +258,8 @@ def run_overlays():
     seed_private_cliphist()
     assert status() == (
         'search=false mode=Apps osd=false notifications=0 '
-        'popup=false left=false right=false dnd=false capture=false'
+        'popup=false left=false right=false dnd=false capture=false '
+        'settings=false page=none confirm=none'
     )
     run_osd_checks()
     run_notification_checks()
