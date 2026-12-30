@@ -19,6 +19,11 @@ pub struct Config {
     pub snip_command: Option<Vec<String>>,
     pub color_picker_command: Option<Vec<String>>,
     pub inhibit_command: Option<Vec<String>>,
+    pub lock_command: Option<Vec<String>>,
+    pub logout_command: Option<Vec<String>>,
+    pub suspend_command: Option<Vec<String>>,
+    pub reboot_command: Option<Vec<String>>,
+    pub shutdown_command: Option<Vec<String>>,
     pub show_audio_toggle: bool,
     pub show_game_mode_toggle: bool,
 }
@@ -31,6 +36,11 @@ impl Default for Config {
             snip_command: None,
             color_picker_command: None,
             inhibit_command: None,
+            lock_command: None,
+            logout_command: None,
+            suspend_command: None,
+            reboot_command: None,
+            shutdown_command: None,
             show_audio_toggle: false,
             show_game_mode_toggle: false,
         }
@@ -58,6 +68,11 @@ impl Config {
                 Some("snip_command") => "snip_command",
                 Some("color_picker_command") => "color_picker_command",
                 Some("inhibit_command") => "inhibit_command",
+                Some("lock_command") => "lock_command",
+                Some("logout_command") => "logout_command",
+                Some("suspend_command") => "suspend_command",
+                Some("reboot_command") => "reboot_command",
+                Some("shutdown_command") => "shutdown_command",
                 Some("show_audio_toggle") => "show_audio_toggle",
                 Some("show_game_mode_toggle") => "show_game_mode_toggle",
                 _ => "configuration",
@@ -78,6 +93,11 @@ impl Config {
             ("snip_command", &cfg.snip_command),
             ("color_picker_command", &cfg.color_picker_command),
             ("inhibit_command", &cfg.inhibit_command),
+            ("lock_command", &cfg.lock_command),
+            ("logout_command", &cfg.logout_command),
+            ("suspend_command", &cfg.suspend_command),
+            ("reboot_command", &cfg.reboot_command),
+            ("shutdown_command", &cfg.shutdown_command),
         ] {
             if let Some(argv) = cmd {
                 validate_command_argv(name, argv)?;
@@ -96,7 +116,24 @@ impl Config {
                     .map(|p| p.join(".config"))
             })
             .ok_or("missing XDG config root")?;
-        let path = root.join("zura-rice-rs/config.toml");
+        let app_dir = root.join("zura-rice-rs");
+        let uid = current_uid()?;
+        match fs::symlink_metadata(&app_dir) {
+            Ok(dir_meta) => {
+                if !dir_meta.file_type().is_dir()
+                    || dir_meta.uid() != uid
+                    || (dir_meta.mode() & 0o022) != 0
+                {
+                    return Err(
+                        "configuration directory must be owned by current user and not writable by others"
+                            .into(),
+                    );
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("configuration directory: {e}")),
+        }
+        let path = app_dir.join("config.toml");
         let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
         let file = match fs::OpenOptions::new()
             .read(true)
@@ -108,8 +145,7 @@ impl Config {
             Err(e) => return Err(format!("configuration: {e}")),
         };
         let meta = file.metadata().map_err(|e| format!("configuration: {e}"))?;
-        let uid = current_uid()?;
-        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES as u64 {
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_CONFIG_BYTES as u64 {
             return Err("configuration must be a regular file up to 64 KiB".into());
         }
         if meta.uid() != uid || (meta.mode() & 0o022) != 0 {
@@ -133,7 +169,15 @@ fn validate_command_argv(name: &str, argv: &[String]) -> Result<(), String> {
         return Err(format!("{name}: NUL byte not allowed"));
     }
     let prog = &argv[0];
-    if prog.is_empty() || prog.trim() != prog || matches!(prog.as_str(), "." | "..") {
+    if prog.is_empty()
+        || prog.trim() != prog
+        || matches!(prog.as_str(), "." | "..")
+        || prog.ends_with('/')
+        || prog.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || std::path::Path::new(prog)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err(format!("{name}: invalid executable name"));
     }
     if prog.contains('/') && !prog.starts_with('/') {

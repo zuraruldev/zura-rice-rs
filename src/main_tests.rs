@@ -3,7 +3,11 @@ use zura_rice_rs::notifications::model::{IncomingNotification, Urgency};
 use zura_rice_rs::sidebar::model::{LeftPage, QuickToggleId};
 
 pub(crate) fn app() -> App {
-    App::new(PathBuf::from("/tmp/zura-unit.sock")).0
+    App::new(PathBuf::from("/tmp/zura-unit.sock"), SessionMode::Isolated).0
+}
+
+pub(crate) fn login_app() -> App {
+    App::new(PathBuf::from("/tmp/zura-unit.sock"), SessionMode::Login).0
 }
 
 #[test]
@@ -327,4 +331,25 @@ fn wallpaper_errors_do_not_hide_session_or_sidebar_hints() {
     assert!(app.settings.as_ref().unwrap().notice().is_none());
     let _ = app.settings_input(id, Input::Page(Page::Wallpaper));
     assert!(app.settings.as_ref().unwrap().notice().is_some());
+}
+
+#[test]
+fn status_marks_login_mode_without_altering_isolated_format() {
+    let mut iso = app();
+    let (tx1, mut rx1) = tokio::sync::oneshot::channel();
+    let _ = iso.handle_ipc(IpcRequest {
+        command: ipc::Command::Status,
+        responder: ipc::Responder::from_sender(tx1),
+    });
+    let iso_reply = rx1.try_recv().unwrap();
+    assert!(!iso_reply.contains("session=login"));
+
+    let mut log = login_app();
+    let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+    let _ = log.handle_ipc(IpcRequest {
+        command: ipc::Command::Status,
+        responder: ipc::Responder::from_sender(tx2),
+    });
+    let log_reply = rx2.try_recv().unwrap();
+    assert!(log_reply.ends_with(" session=login"));
 }

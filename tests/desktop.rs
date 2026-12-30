@@ -89,3 +89,56 @@ fn validates_custom_capture_commands_and_emoji_path() {
         assert!(Config::parse(bad).is_err(), "expected err for {bad}");
     }
 }
+
+#[test]
+fn validates_optional_session_commands_and_keeps_error_fields_clean() {
+    let cfg = Config::parse(
+        "lock_command = ['/usr/bin/loginctl', 'lock-session']\n\
+         logout_command = ['hyprctl', 'dispatch', 'exit']\n\
+         suspend_command = ['systemctl', 'suspend']\n\
+         reboot_command = ['systemctl', 'reboot']\n\
+         shutdown_command = ['systemctl', 'poweroff']\n",
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.lock_command.as_deref(),
+        Some(&["/usr/bin/loginctl".to_string(), "lock-session".to_string()][..])
+    );
+    assert_eq!(
+        cfg.logout_command.as_deref(),
+        Some(
+            &[
+                "hyprctl".to_string(),
+                "dispatch".to_string(),
+                "exit".to_string()
+            ][..]
+        )
+    );
+    assert_eq!(
+        cfg.suspend_command.as_deref(),
+        Some(&["systemctl".to_string(), "suspend".to_string()][..])
+    );
+    assert_eq!(
+        cfg.reboot_command.as_deref(),
+        Some(&["systemctl".to_string(), "reboot".to_string()][..])
+    );
+    assert_eq!(
+        cfg.shutdown_command.as_deref(),
+        Some(&["systemctl".to_string(), "poweroff".to_string()][..])
+    );
+    for bad in [
+        "lock_command = []",
+        "logout_command = ['./rel']",
+        "suspend_command = ['']",
+        "reboot_command = ['sub/bin']",
+        "reboot_command = ['/usr/bin/../bin/reboot']",
+        "reboot_command = ['/usr/bin/']",
+        r#"reboot_command = ["/usr/bin/re\u001bboot"]"#,
+        r#"shutdown_command = ["bad\u0000arg"]"#,
+    ] {
+        assert!(Config::parse(bad).is_err(), "expected err for {bad}");
+    }
+    let err = Config::parse("lock_command = 'secret-value'").unwrap_err();
+    assert!(err.contains("lock_command"));
+    assert!(!err.contains("secret-value"));
+}

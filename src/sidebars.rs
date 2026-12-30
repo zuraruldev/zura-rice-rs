@@ -17,7 +17,7 @@ impl App {
     }
 
     pub(crate) fn open_left_sidebar(&mut self) -> Task<Message> {
-        if self.capture.is_active() {
+        if self.capture.is_active() || self.settings_busy() {
             return Task::none();
         }
         let close_others = Task::batch([
@@ -71,7 +71,7 @@ impl App {
     }
 
     pub(crate) fn open_right_sidebar(&mut self) -> Task<Message> {
-        if self.capture.is_active() {
+        if self.capture.is_active() || self.settings_busy() {
             return Task::none();
         }
         let close_others = Task::batch([

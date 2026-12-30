@@ -21,6 +21,7 @@ use settings::{Input, Page, Panel, Saved};
 use std::{collections::VecDeque, path::PathBuf};
 use zura_rice_rs::{
     actions::CaptureState,
+    cli::{self, Invocation},
     clock::{self, ClockFace},
     config::Config,
     ipc::{self, IpcRequest},
@@ -37,7 +38,7 @@ use zura_rice_rs::{
         self,
         model::{AppEntry, ClipEntry, EmojiEntry, SearchMode, SearchState},
     },
-    session::Session,
+    session::{Session, SessionMode},
     sidebar::{
         self,
         controls::IdleInhibitor,
@@ -59,6 +60,7 @@ enum Message {
     SettingsChoices(Id, Result<Vec<PathBuf>, String>),
     SettingsPreview(Id, u64, Result<Handle, &'static str>),
     SettingsSaved(Result<Box<Saved>, &'static str>),
+    SessionActionDone(Id, Result<(), String>),
     Tick(ClockFace),
     Reload,
     Exit,
@@ -130,6 +132,7 @@ pub(crate) struct PendingCapture {
 }
 struct App {
     socket_path: PathBuf,
+    session_mode: SessionMode,
     size: (u32, u32),
     config: Config,
     face: ClockFace,
@@ -143,6 +146,7 @@ struct App {
     notif_win: Option<Id>,
     settings: Option<Panel>,
     saving_settings: bool,
+    session_action: Option<Id>,
     reload_pending: bool,
     left_win: Option<Id>,
     right_win: Option<Id>,
@@ -174,26 +178,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: First call in main() before Tokio or Iced spawns any threads.
     unsafe { zura_rice_rs::session::tune_allocator() };
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("ctl") {
-        let runtime = Session::preflight_runtime()?;
-        let command = ipc::Command::from_args(&args[1..])?;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let reply = rt.block_on(ipc::send(&ipc::socket_path(&runtime), &command))?;
-        println!("{reply}");
-        if reply.starts_with("err:") {
-            return Err(reply.into());
+    let mode = match Invocation::parse(&args)? {
+        Invocation::Help => {
+            println!("{}", cli::help_text());
+            return Ok(());
         }
-        return Ok(());
-    }
-    let runtime = Session::preflight_runtime()?;
-    Session::preflight()?;
+        Invocation::Version => {
+            println!("{}", cli::version_text());
+            return Ok(());
+        }
+        Invocation::Ctl { mode, command } => return cli::run_ctl(mode, &command),
+        Invocation::Daemon(mode) => mode,
+    };
+    let runtime = Session::preflight_runtime_for(mode)?;
+    let _instance_lock = ipc::acquire_instance_lock(&runtime)?;
+    Session::verify_wayland_protocols()?;
     let socket_path = ipc::socket_path(&runtime);
     iced_layershell::disable_clipboard();
     eprintln!("renderer: {}", std::any::type_name::<iced::Renderer>());
     daemon(
-        move || App::new(socket_path.clone()),
+        move || App::new(socket_path.clone(), mode),
         || "zura-desktop".to_string(),
         App::update,
         App::view,
@@ -217,53 +221,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .run()?;
     Ok(())
 }
-fn termination() -> impl iced::futures::Stream<Item = Message> {
-    iced::futures::stream::once(async {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        let mut sigint =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
-        match (sigterm.as_mut(), sigint.as_mut()) {
-            (Some(term), Some(int)) => {
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = int.recv() => {}
-                }
-            }
-            (Some(term), None) => {
-                term.recv().await;
-            }
-            (None, Some(int)) => {
-                int.recv().await;
-            }
-            (None, None) => eprintln!("signal setup: failed to install SIGTERM/SIGINT handlers"),
-        }
-        Message::Exit
-    })
-}
-fn reloads() -> impl iced::futures::Stream<Item = Message> {
-    use iced::futures::SinkExt;
-    iced::stream::channel(1, async |mut out| {
-        let mut signals =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("reload unavailable: {e}");
-                    return;
-                }
-            };
-        while signals.recv().await.is_some() {
-            if out.send(Message::Reload).await.is_err() {
-                return;
-            }
-        }
-    })
-}
 impl App {
-    fn new(socket_path: PathBuf) -> (Self, Task<Message>) {
+    pub(crate) fn settings_busy(&self) -> bool {
+        self.saving_settings || self.session_action.is_some()
+    }
+    fn new(socket_path: PathBuf, session_mode: SessionMode) -> (Self, Task<Message>) {
         let bar = Id::unique();
         let mut app = Self {
             socket_path,
+            session_mode,
             size: (1920, 1080),
             config: zura_rice_rs::preferences::startup_config().unwrap_or_else(|err| {
                 eprintln!("{err}");
@@ -280,6 +246,7 @@ impl App {
             notif_win: None,
             settings: None,
             saving_settings: false,
+            session_action: None,
             reload_pending: false,
             left_win: None,
             right_win: None,
@@ -327,8 +294,8 @@ impl App {
         };
         Subscription::batch([
             Subscription::run(clock::ticks).map(Message::Tick),
-            Subscription::run(reloads),
-            Subscription::run(termination),
+            Subscription::run(zura_rice_rs::session::reload_signals).map(|()| Message::Reload),
+            Subscription::run(zura_rice_rs::session::termination_signal).map(|()| Message::Exit),
             Subscription::run(bus::events).map(Message::Items),
             Subscription::run_with(self.socket_path.clone(), ipc::listen).map(Message::Ipc),
             Subscription::run(notifications::dbus::serve).map(Message::Notification),
@@ -491,6 +458,7 @@ impl App {
                 return self.settings_preview(id, epoch, res);
             }
             Message::SettingsSaved(res) => return self.settings_saved(res),
+            Message::SessionActionDone(id, res) => return self.session_action_done(id, res),
             Message::OverlaySubmit(id) if self.settings_id() == Some(id) => {
                 return self.settings_input(id, Input::Activate);
             }
@@ -511,10 +479,15 @@ impl App {
                 let size = (size.width as u32, size.height as u32);
                 if size != self.size && size.0 > 0 && size.1 > 0 {
                     self.size = size;
+                    let close_settings = if self.settings_busy() {
+                        Task::none()
+                    } else {
+                        self.close_settings()
+                    };
                     return Task::batch([
                         self.close(),
                         self.close_search(),
-                        self.close_settings(),
+                        close_settings,
                         self.load(),
                     ]);
                 }
@@ -524,7 +497,7 @@ impl App {
                 return iced::exit();
             }
             Message::Tick(face) => self.face = face,
-            Message::Reload if self.saving_settings => self.reload_pending = true,
+            Message::Reload if self.settings_busy() => self.reload_pending = true,
             Message::Reload => match zura_rice_rs::preferences::read_config() {
                 Ok(config) => {
                     self.config = config;
@@ -561,7 +534,7 @@ impl App {
                 return self.close();
             }
             Message::Leave => return self.edge(Event::Leave),
-            Message::Dismiss if self.saving_settings && self.settings.is_some() => {
+            Message::Dismiss if self.settings_busy() && self.settings.is_some() => {
                 return Task::none();
             }
             Message::Dismiss if self.settings.is_some() => {

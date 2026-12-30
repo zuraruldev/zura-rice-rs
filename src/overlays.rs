@@ -75,7 +75,7 @@ impl App {
                 task
             }
             Command::Settings | Command::Session => {
-                if self.capture.is_active() || self.saving_settings {
+                if self.capture.is_active() || self.settings_busy() {
                     req.responder.respond("err: busy");
                     return Task::none();
                 }
@@ -108,6 +108,10 @@ impl App {
                 task
             }
             Command::Close => {
+                if self.settings_busy() {
+                    req.responder.respond("err: busy");
+                    return Task::none();
+                }
                 let task = self.close_all_overlays();
                 req.responder.respond("ok");
                 task
@@ -147,7 +151,7 @@ impl App {
                 task
             }
             Command::Status => {
-                let status = format!(
+                let mut status = format!(
                     "search={} mode={} osd={} notifications={} popup={} left={} right={} dnd={} capture={} {}",
                     self.search.is_open(),
                     self.search.mode().label(),
@@ -160,6 +164,10 @@ impl App {
                     self.capture.is_active(),
                     self.settings_status(),
                 );
+                match self.session_mode {
+                    zura_rice_rs::session::SessionMode::Isolated => {}
+                    zura_rice_rs::session::SessionMode::Login => status.push_str(" session=login"),
+                }
                 req.responder.respond(status);
                 Task::none()
             }
@@ -174,7 +182,7 @@ impl App {
     }
 
     pub(crate) fn open_search(&mut self, mode: SearchMode) -> Task<Message> {
-        if self.capture.is_active() {
+        if self.capture.is_active() || self.settings_busy() {
             return Task::none();
         }
         let close_others = Task::batch([
@@ -532,12 +540,16 @@ impl App {
             responder.respond("err: capture already active");
             return Task::none();
         }
+        if self.settings_busy() {
+            responder.respond("err: busy");
+            return Task::none();
+        }
         responder.respond("ok");
         self.start_capture(is_snip)
     }
 
     pub(crate) fn start_capture(&mut self, is_snip: bool) -> Task<Message> {
-        if !self.capture.begin() {
+        if self.settings_busy() || !self.capture.begin() {
             return Task::none();
         }
         let mut waiting: Vec<Id> = [

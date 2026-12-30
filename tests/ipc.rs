@@ -10,7 +10,9 @@ use tokio::{
     net::UnixStream,
 };
 use zura_rice_rs::actions::{CaptureState, validate_slurp_geometry};
-use zura_rice_rs::ipc::{Command, MAX_LINE_BYTES, bind_socket, listen, send, socket_path};
+use zura_rice_rs::ipc::{
+    Command, MAX_LINE_BYTES, acquire_instance_lock, bind_socket, listen, send, socket_path,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -244,4 +246,29 @@ fn ipc_cannot_select_files_or_confirm_session_actions() {
     ] {
         assert!(Command::parse(bad).is_err());
     }
+}
+
+#[test]
+fn instance_lock_prevents_concurrent_daemons_and_rejects_symlinks() {
+    let dir = TempDir::new("ipc-single");
+    let first = acquire_instance_lock(&dir.0).expect("first lock succeeds");
+    let err = acquire_instance_lock(&dir.0).unwrap_err();
+    assert!(err.contains("already running"), "unexpected err: {err}");
+
+    // Dropping the lock immediately allows a clean restart
+    drop(first);
+    let second = acquire_instance_lock(&dir.0).expect("reacquire after exit");
+    drop(second);
+
+    // Symlinked lockfile or non-0700 parent dir is rejected
+    let lock_path = dir.0.join("zura-rice-rs.lock");
+    fs::remove_file(&lock_path).unwrap();
+    let target = dir.0.join("target");
+    fs::write(&target, b"").unwrap();
+    std::os::unix::fs::symlink(&target, &lock_path).unwrap();
+    assert!(acquire_instance_lock(&dir.0).is_err());
+
+    fs::remove_file(&lock_path).unwrap();
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(acquire_instance_lock(&dir.0).is_err());
 }

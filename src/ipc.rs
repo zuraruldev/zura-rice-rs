@@ -18,6 +18,7 @@ use tokio::{
 };
 
 pub const SOCKET_NAME: &str = "zura-rice-rs.sock";
+const LOCK_NAME: &str = "zura-rice-rs.lock";
 pub const MAX_LINE_BYTES: usize = 512;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -161,6 +162,45 @@ fn parse_brightness(raw: &str) -> Result<Command, String> {
 
 pub fn socket_path(runtime: &Path) -> PathBuf {
     runtime.join(SOCKET_NAME)
+}
+
+/// Exclusive per-runtime single-instance lock held for the daemon's lifetime.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: fs::File,
+}
+
+/// Acquires an exclusive non-blocking `flock` inside a verified private `0700` runtime directory.
+pub fn acquire_instance_lock(runtime: &Path) -> Result<InstanceLock, String> {
+    verify_private_dir(runtime)?;
+    let uid = current_uid()?;
+    let lock_path = runtime.join(LOCK_NAME);
+    let flags = rustix::fs::OFlags::CREATE
+        | rustix::fs::OFlags::WRONLY
+        | rustix::fs::OFlags::CLOEXEC
+        | rustix::fs::OFlags::NOCTTY;
+    let fd = rustix::fs::openat2(
+        rustix::fs::CWD,
+        &lock_path,
+        flags,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|e| format!("instance lock open failed: {e}"))?;
+    let file = fs::File::from(fd);
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("instance lock stat failed: {e}"))?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != uid || (meta.mode() & 0o077) != 0 {
+        return Err("unsafe instance lock file".into());
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(InstanceLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("another zura-rice-rs instance is already running".into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(format!("instance lock failed: {e}")),
+    }
 }
 
 #[derive(Clone)]

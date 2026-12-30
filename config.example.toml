@@ -4,5 +4,13 @@ clock_position = [312, 504]
 # snip_command = ["grim", "-g", "0,0 100x100", "/tmp/out.png"]
 # color_picker_command = ["hyprpicker", "-a", "-n"]
 # inhibit_command = ["systemd-inhibit", "--what=idle", "--who=zura-rice-rs", "--why=Caffeine", "--mode=block", "sleep", "infinity"]
+# Session actions (used only with --login; ignored in isolated test mode).
+# Commands must return promptly (for example, loginctl triggers hypridle/hyprlock
+# instead of running a long-lived locker as a child of the shell):
+# lock_command = ["/usr/bin/loginctl", "lock-session"]
+# logout_command = ["/usr/bin/hyprctl", "dispatch", "exit"]
+# suspend_command = ["/usr/bin/systemctl", "suspend"]
+# reboot_command = ["/usr/bin/systemctl", "reboot"]
+# shutdown_command = ["/usr/bin/systemctl", "poweroff"]
 # show_audio_toggle = false
 # show_game_mode_toggle = false

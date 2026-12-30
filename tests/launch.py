@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-SETTINGS_MODES = ('settings', 'settings-bench', 'mixed-soak', 'hyprland')
+SETTINGS_MODES = ('settings', 'settings-bench', 'mixed-soak', 'hyprland', 'hyprland-login')
 SIDEBAR_MODES = ('sidebars', 'sidebars-bench', *SETTINGS_MODES)
 OVERLAY_MODES = ('overlays', 'overlays-bench', *SIDEBAR_MODES)
 
@@ -69,6 +69,12 @@ def private_env(root, runtime, mode='smoke'):
         stub_bin = _install_sidebar_stubs(runtime)
         env['PATH'] = f"{stub_bin}:{env['PATH']}"
         lines.append('inhibit_command = ' + json.dumps(['/usr/bin/sleep', '300']))
+        if mode == 'hyprland-login':
+            lines.append('lock_command = ' + json.dumps([str(stub_bin / 'loginctl'), 'lock-session']))
+            lines.append('logout_command = ' + json.dumps([str(stub_bin / 'hyprctl'), 'dispatch', 'exit']))
+            lines.append('suspend_command = ' + json.dumps([str(stub_bin / 'systemctl'), 'suspend']))
+            lines.append('reboot_command = ' + json.dumps([str(stub_bin / 'systemctl'), 'reboot']))
+            lines.append('shutdown_command = ' + json.dumps([str(stub_bin / 'systemctl'), 'poweroff']))
     if mode in SETTINGS_MODES:
         _install_settings_fixtures(runtime, env)
     if lines:
@@ -197,12 +203,29 @@ echo "on" > "$S/night_light"
         'hyprctl': f"""#!/bin/sh
 S={q_state}
 case "$*" in
+  "dispatch exit")
+    echo "hyprctl $*" >> "$S/power.log"
+    [ -f "$S/power_fail" ] && exit 1
+    exit 0
+    ;;
   *"getoption animations:enabled"*)
     if [ "$(cat "$S/game_mode")" = "on" ]; then echo "int: 0"; else echo "int: 1"; fi
     ;;
   *"animations:enabled 0"*) echo "on" > "$S/game_mode" ;;
   *"reload"*) echo "off" > "$S/game_mode" ;;
 esac
+""",
+        'loginctl': f"""#!/bin/sh
+S={q_state}
+echo "loginctl $*" >> "$S/power.log"
+[ -f "$S/power_fail" ] && exit 1
+exit 0
+""",
+        'systemctl': f"""#!/bin/sh
+S={q_state}
+echo "systemctl $*" >> "$S/power.log"
+[ -f "$S/power_fail" ] && exit 1
+exit 0
 """,
         'pgrep': f"""#!/bin/sh
 S={q_state}
@@ -252,8 +275,12 @@ def run(mode):
     with tempfile.TemporaryDirectory(prefix='zura-test.', dir=os.environ['XDG_RUNTIME_DIR']) as tmp:
         env = private_env(root, Path(tmp), mode)
         signal.signal(signal.SIGTERM, interrupted)
-        cmd = (['/usr/bin/python3', 'tests/hyprland_trial.py'] if mode == 'hyprland'
-               else ['/usr/bin/bash', 'tests/nested.sh', '--private', mode])
+        if mode == 'hyprland':
+            cmd = ['/usr/bin/python3', 'tests/hyprland_trial.py']
+        elif mode == 'hyprland-login':
+            cmd = ['/usr/bin/python3', 'tests/hyprland_trial.py', '--login']
+        else:
+            cmd = ['/usr/bin/bash', 'tests/nested.sh', '--private', mode]
         process = subprocess.Popen(cmd, cwd=root, env=env, start_new_session=True)
         return wait_owned_group(process)
 

@@ -16,7 +16,7 @@ from launch import private_env, run, wait_owned_group
 }, clear=True)
 class SettingsEnvironment(unittest.TestCase):
     def test_both_modes_use_private_wallpapers_stubs_and_capture_probes(self):
-        for mode in ('settings', 'settings-bench', 'mixed-soak', 'hyprland'):
+        for mode in ('settings', 'settings-bench', 'mixed-soak', 'hyprland', 'hyprland-login'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 runtime = Path(tmp)
                 env = private_env(Path(__file__).resolve().parents[1], runtime, mode)
@@ -24,6 +24,8 @@ class SettingsEnvironment(unittest.TestCase):
                 self.assertNotIn('WAYLAND_DISPLAY', env)
                 self.assertEqual(env['PATH'].split(':')[0], str(runtime / 'bin'))
                 self.assertTrue((runtime / 'bin/wpctl').is_file())
+                self.assertTrue((runtime / 'bin/loginctl').is_file())
+                self.assertTrue((runtime / 'bin/systemctl').is_file())
                 cfg = runtime / 'config/zura-rice-rs/config.toml'
                 config = tomllib.loads(cfg.read_text())
                 self.assertEqual(config['snip_command'][-1], 'snip')
@@ -66,6 +68,11 @@ class SettingsEnvironment(unittest.TestCase):
             with patch.dict(os.environ, {'XDG_RUNTIME_DIR': host_rt}):
                 self.assertEqual(run('hyprland'), 0)
                 self.assertEqual(popen.call_args[0][0], ['/usr/bin/python3', 'tests/hyprland_trial.py'])
+                self.assertEqual(run('hyprland-login'), 0)
+                self.assertEqual(
+                    popen.call_args[0][0],
+                    ['/usr/bin/python3', 'tests/hyprland_trial.py', '--login'],
+                )
                 self.assertEqual(run('settings'), 0)
                 self.assertEqual(popen.call_args[0][0], ['/usr/bin/bash', 'tests/nested.sh', '--private', 'settings'])
 

@@ -260,3 +260,18 @@ async fn run_custom(argv: &[String]) -> Result<(), String> {
         Err("capture command exited non-zero".into())
     }
 }
+
+pub async fn run_session_command(argv: Vec<String>) -> Result<(), String> {
+    const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+    let (program, args) = argv.split_first().ok_or("empty session command")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let status = run_status_timeout(&mut cmd, SESSION_TIMEOUT, "session command").await?;
+    if status.success() {
+        Ok(())
+    } else if let Some(code) = status.code() {
+        Err(format!("session command exited with code {code}"))
+    } else {
+        Err("session command terminated by signal".into())
+    }
+}

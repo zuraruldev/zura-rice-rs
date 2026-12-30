@@ -74,7 +74,7 @@ fn repeated_saves_preserve_commands_and_unedited_overrides() {
         |home| {
             let dir = config_dir(home);
             let config = dir.join("config.toml");
-            let base = "# keep me\nwallpaper='/original.png'\nsnip_command = ['grim', '-g', '0,0 1x1']\nshow_audio_toggle=true\n";
+            let base = "# keep me\nwallpaper='/original.png'\nsnip_command = ['grim', '-g', '0,0 1x1']\nlock_command = ['/usr/bin/loginctl', 'lock-session']\nshow_audio_toggle=true\n";
             fs::write(&config, base).unwrap();
             let initial = read_config().unwrap();
             let black = Config {
@@ -118,6 +118,11 @@ fn repeated_saves_preserve_commands_and_unedited_overrides() {
                 ..image.clone()
             };
             assert!(save(&image, &bad).is_err());
+            let bad_lock = Config {
+                lock_command: Some(vec!["/usr/bin/false".into()]),
+                ..image.clone()
+            };
+            assert!(save(&image, &bad_lock).is_err());
             let bad = Config {
                 wallpaper: Some("relative.jpg".into()),
                 ..image.clone()

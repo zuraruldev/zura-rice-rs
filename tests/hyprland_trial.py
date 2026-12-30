@@ -55,21 +55,32 @@ def until(predicate, label, limit=15):
     raise AssertionError(f'Timed out waiting for: {label}')
 
 
-def verify_private_env():
-    rt = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+def verify_private_env(login_mode=False):
+    raw_rt = Path(os.environ['XDG_RUNTIME_DIR'])
+    rt_stat = raw_rt.lstat()
+    rt = raw_rt.resolve()
     host_rt = Path(os.environ['ZURA_HOST_RUNTIME']).resolve()
-    rt_stat = rt.lstat()
     if (rt.parent != host_rt or not rt.name.startswith('zura-test.')
             or not stat.S_ISDIR(rt_stat.st_mode)
             or rt_stat.st_uid != os.getuid()
             or stat.S_IMODE(rt_stat.st_mode) & 0o077 != 0
             or any(ch in str(rt) for ch in ('\n', '\r'))
             or Path(os.environ['HOME']).resolve() != (rt / 'home').resolve()
+            or Path(os.environ['XDG_CONFIG_HOME']).resolve() != (rt / 'config').resolve()
+            or Path(os.environ['XDG_DATA_HOME']).resolve() != (rt / 'data').resolve()
             or any(k in os.environ for k in (
                 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DBUS_SESSION_BUS_ADDRESS',
-                'HYPRLAND_INSTANCE_SIGNATURE', 'SWAYSOCK', 'I3SOCK', 'DISPLAY',
+                'DBUS_SYSTEM_BUS_ADDRESS', 'HYPRLAND_INSTANCE_SIGNATURE',
+                'SWAYSOCK', 'I3SOCK', 'DISPLAY',
             ))):
         raise RuntimeError('hyprland_trial requires private launch.py environment')
+    if login_mode:
+        stub_bin = rt / 'bin'
+        if os.environ.get('PATH', '').split(':')[0] != str(stub_bin):
+            raise RuntimeError('hyprland_trial --login requires private stub PATH')
+        for tool in ('loginctl', 'systemctl', 'hyprctl'):
+            if not (stub_bin / tool).is_file():
+                raise RuntimeError(f'missing private login stub: {tool}')
     return rt
 
 
@@ -103,8 +114,9 @@ def write_private_dbus_config(path, bus_addr):
 def main():
     signal.signal(signal.SIGTERM, _terminate_handler)
     signal.signal(signal.SIGINT, _terminate_handler)
+    login_mode = '--login' in sys.argv[1:]
 
-    rt = verify_private_env()
+    rt = verify_private_env(login_mode)
     root = Path(__file__).resolve().parents[1]
     out = Path(tempfile.mkdtemp(prefix='run.', dir=root / 'target'))
     print(f'Test output: {out}', flush=True)
@@ -162,10 +174,22 @@ def main():
             wl_sock.listen(128)
             fd = wl_sock.fileno()
 
-            bind_cmd = (
-                f'env XDG_RUNTIME_DIR={shlex.quote(str(rt))} WAYLAND_DISPLAY=wayland-1 '
-                f'{shlex.quote(str(rt / "bin/zura-test-settings"))}'
-            )
+            binary = base_env['ZURA_BINARY']
+            if login_mode:
+                bind_cmd = (
+                    f'env -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE '
+                    f'XDG_RUNTIME_DIR={shlex.quote(str(rt))} '
+                    f'WAYLAND_DISPLAY=wayland-1 '
+                    f'DBUS_SESSION_BUS_ADDRESS={shlex.quote(bus_addr)} '
+                    f'HOME={shlex.quote(str(rt / "home"))} '
+                    f'XDG_CONFIG_HOME={shlex.quote(str(rt / "config"))} '
+                    f'{shlex.quote(binary)} ctl --login settings'
+                )
+            else:
+                bind_cmd = (
+                    f'env XDG_RUNTIME_DIR={shlex.quote(str(rt))} WAYLAND_DISPLAY=wayland-1 '
+                    f'{shlex.quote(str(rt / "bin/zura-test-settings"))}'
+                )
             hypr_cfg = rt / 'home/hypr.lua'
             hypr_cfg.write_text(
                 'hl.monitor({ output = "", mode = "1920x1080@60", position = "0x0", scale = 1 })\n'
@@ -218,16 +242,38 @@ def main():
             until(lambda: any(m['width'] == 1920 and m['height'] == 1080 for m in hyprctl('monitors')),
                   'Hyprland 1920x1080 virtual monitor')
 
-            # 4. Launch unmodified zura-rice-rs against private Hyprland (no host IPC vars!)
-            shell_env = base_env | {'WAYLAND_DISPLAY': str(sock_path)}
-            binary = shell_env['ZURA_BINARY']
+            # 4. Launch zura-rice-rs against private Hyprland
+            if login_mode:
+                shell_env = {
+                    k: v for k, v in base_env.items()
+                    if not k.startswith('ZURA_HOST_')
+                } | {'WAYLAND_DISPLAY': 'wayland-1'}
+                # Bare invocation without --login must still fail in a login-shaped env.
+                bare = subprocess.run(
+                    [binary], env=shell_env, capture_output=True, text=True, timeout=5,
+                )
+                assert bare.returncode != 0, 'bare binary unexpectedly accepted login env'
+                for flag in ('--help', '--version'):
+                    info = subprocess.run(
+                        [binary, flag], env=shell_env, capture_output=True, text=True, timeout=5,
+                    )
+                    assert info.returncode == 0, f'{flag} failed: {info.stderr}'
+                shell_cmd = [binary, '--login']
+                ctl_prefix = [binary, 'ctl', '--login']
+            else:
+                shell_env = base_env | {'WAYLAND_DISPLAY': str(sock_path)}
+                shell_cmd = [binary]
+                ctl_prefix = [binary, 'ctl']
+
             shell = subprocess.Popen(
-                [binary], env=shell_env, stdout=open_log('shell.log'),
+                shell_cmd, env=shell_env, stdout=open_log('shell.log'),
                 stderr=subprocess.STDOUT, start_new_session=True,
             )
 
             def ctl(*args):
-                return subprocess.check_output([binary, 'ctl', *args], env=shell_env, text=True, timeout=5).strip()
+                return subprocess.check_output(
+                    [*ctl_prefix, *args], env=shell_env, text=True, timeout=5,
+                ).strip()
 
             def status():
                 return ctl('status')
@@ -263,6 +309,86 @@ def main():
             assert 'zura-edge' in layers and layers['zura-edge'][1] == 2, f'unexpected Hyprland layers: {layers}'
             shot('hyprland-desktop')
             print(f'Hyprland desktop + 2px edge verified: {layers}', flush=True)
+
+            if login_mode:
+                assert status().endswith(' session=login'), f'missing login marker: {status()}'
+                dup = subprocess.run(
+                    [binary, '--login'], env=shell_env, capture_output=True, text=True, timeout=5,
+                )
+                assert dup.returncode != 0 and 'already running' in (dup.stderr + dup.stdout), (
+                    f'duplicate --login should fail cleanly: rc={dup.returncode} out={dup.stdout!r} err={dup.stderr!r}'
+                )
+                print('Login mode duplicate-instance rejection verified.', flush=True)
+
+                def wtype(*args):
+                    subprocess.run(['/usr/bin/wtype', '-s', '250', *args], env=shell_env, check=True, timeout=5)
+
+                wtype('-M', 'logo', '-k', 'Escape', '-m', 'logo')
+                until(lambda: 'settings=true page=wallpaper' in status(),
+                      'Hyprland SUPER+Escape opened Settings via ctl --login')
+                wtype('-k', 'Tab')
+                until(lambda: 'settings=true page=sidebar' in status(), 'Tab -> Sidebar in login mode')
+                wtype('-k', 'Tab')
+                until(lambda: 'settings=true page=session' in status(), 'Tab -> Session in login mode')
+                shot('hyprland-login-session')
+
+                power_log = rt / 'stubs/power.log'
+                power_fail = rt / 'stubs/power_fail'
+                if power_log.exists():
+                    power_log.unlink()
+                expected = [
+                    ('lock', 'loginctl lock-session'),
+                    ('logout', 'hyprctl dispatch exit'),
+                    ('suspend', 'systemctl suspend'),
+                    ('reboot', 'systemctl reboot'),
+                    ('shutdown', 'systemctl poweroff'),
+                ]
+                for idx, (wire, cmd_line) in enumerate(expected):
+                    if 'settings=false' in status():
+                        assert ctl('session') == 'ok'
+                        until(lambda: 'settings=true page=session' in status(), f'reopen session for {wire}')
+                    for _ in range(idx):
+                        wtype('-k', 'Down')
+                    wtype('-k', 'Return')
+                    until(lambda w=wire: f'confirm={w}' in status(), f'confirm prompt for {wire}')
+                    if idx == 0:
+                        shot('hyprland-login-confirm')
+                    # Enter alone must cancel (Cancel is default)
+                    before_lines = power_log.read_text().splitlines() if power_log.exists() else []
+                    wtype('-k', 'Return')
+                    until(lambda: 'confirm=none' in status(), f'cancel default for {wire}')
+                    after_cancel = power_log.read_text().splitlines() if power_log.exists() else []
+                    assert after_cancel == before_lines, f'cancel unexpectedly ran command for {wire}'
+                    # Explicit Right + Enter runs the private stub command once and closes Settings
+                    wtype('-k', 'Return')
+                    until(lambda w=wire: f'confirm={w}' in status(), f're-open confirm for {wire}')
+                    wtype('-k', 'Right', '-k', 'Return')
+                    until(lambda: 'settings=false' in status(), f'settings closed after {wire}')
+                    lines = power_log.read_text().splitlines()
+                    assert lines == [*before_lines, cmd_line], f'unexpected power log for {wire}: {lines}'
+
+                # Simulate Polkit denial / non-zero exit: Settings stays open with inline error
+                power_fail.write_text('1\n', encoding='utf-8')
+                before_lines = power_log.read_text().splitlines()
+                assert ctl('session') == 'ok'
+                until(lambda: 'settings=true page=session' in status(), 'open session for failure test')
+                wtype('-k', 'Return')
+                until(lambda: 'confirm=lock' in status(), 'confirm lock for failure test')
+                wtype('-k', 'Right', '-k', 'Return')
+                until(lambda: len(power_log.read_text().splitlines()) == len(before_lines) + 1,
+                      'failed lock stub recorded')
+                until(lambda: 'session: session command exited with code 1' in (out / 'shell.log').read_text(),
+                      'shell logged session command failure')
+                assert 'settings=true page=session confirm=none' in status(), (
+                    f'settings should remain open after failure: {status()}'
+                )
+                assert shell.poll() is None, 'shell crashed on failed session command'
+                power_fail.unlink()
+                wtype('-k', 'Escape')
+                until(lambda: 'settings=false' in status(), 'dismiss settings after failure')
+                print('All 5 confirmed login session actions + denial handling verified.', flush=True)
+                print('All Checkpoint 6 nested Hyprland --login checks passed.', flush=True)
+                return
 
             # 5. Unique D-Bus ownership + independent wl-paste -> cliphist watcher on Hyprland
             bus_conn = dbus.bus.BusConnection(bus_addr)
@@ -395,6 +521,7 @@ def main():
             shell = None
             time.sleep(.6)
             assert lock.poll() is None, 'hyprlock died when zura-rice-rs stopped'
+            assert not (rt / 'stubs/power.log').exists(), 'isolated mode unexpectedly ran power stubs'
             print('Independent hypridle + hyprlock (surviving shell stop) verified on Hyprland 0.57.2.', flush=True)
             print('All Checkpoint 5 nested Hyprland checks passed.', flush=True)
         finally:

@@ -174,7 +174,7 @@ impl App {
         )
     }
     pub(super) fn open_settings(&mut self, page: Page) -> Task<Message> {
-        if self.capture.is_active() || self.saving_settings {
+        if self.capture.is_active() || self.settings_busy() {
             return Task::none();
         }
         if let Some(panel) = &mut self.settings {
@@ -222,24 +222,26 @@ impl App {
             .map_or_else(Task::none, |p| self.retire_window(p.id))
     }
     pub(super) fn settings_input(&mut self, id: Id, input: Input) -> Task<Message> {
+        if self.settings_busy() {
+            return Task::none();
+        }
         let Some(p) = self.settings.as_mut().filter(|p| p.id == id) else {
             return Task::none();
         };
-        if self.saving_settings {
-            return Task::none();
-        }
         match input {
             Input::Close => return self.close_settings(),
             Input::Cancel => p.cancel(),
             Input::Page(page) => p.switch(page),
             Input::Next => p.switch(p.page.next()),
             Input::Accept(accept) if p.pending.is_some() => p.accept = accept,
-            Input::Confirm(action) if p.pending == Some(action) => return self.simulate(action),
+            Input::Confirm(action) if p.pending == Some(action) => {
+                return self.execute_session_action(action);
+            }
             Input::Activate if p.pending.is_some() => {
                 if p.accept
                     && let Some(action) = p.pending
                 {
-                    return self.simulate(action);
+                    return self.execute_session_action(action);
                 }
                 p.cancel();
             }
