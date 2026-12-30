@@ -1,0 +1,6 @@
+/target/
+*.profraw
+*.profdata
+/config.toml
+
+__pycache__/

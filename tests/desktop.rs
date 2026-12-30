@@ -1,0 +1,59 @@
+use chrono::NaiveDate;
+use zura_rice_rs::{clock::*, config::Config, wallpaper::*};
+#[test]
+fn defaults_and_bad_reload() {
+    let clean = Config::parse("").unwrap();
+    assert_eq!(clean.clock_position, (312, 504));
+    for data in ["clock_position=[1,-1]", "wallpaper=123", "unknown=true"] {
+        assert!(Config::parse(data).is_err());
+    }
+    assert_eq!(
+        Config::parse("clock_position=[9,10]")
+            .unwrap()
+            .clock_position,
+        (9, 10)
+    );
+    assert_eq!(clamp_position((312, 504), (230, 130), (320, 200)), (90, 70));
+    assert_eq!(clamp_position((312, 504), (230, 130), (16, 17)), (0, 0));
+}
+#[test]
+fn minute_and_day_rollover() {
+    let dt = NaiveDate::from_ymd_opt(2026, 12, 31)
+        .unwrap()
+        .and_hms_opt(23, 59, 59)
+        .unwrap();
+    let midnight = ClockFace::at(dt + chrono::Duration::seconds(1));
+    assert_eq!(midnight.time, "00:00");
+    assert_eq!(midnight.date, "FRI · 01 JAN");
+    assert_eq!(ClockFace::at(dt).time, "23:59");
+    assert_eq!(ClockFace::at(dt).date, "THU · 31 DEC");
+}
+#[test]
+fn cover_crops_instead_of_stretching() {
+    let img = image::RgbaImage::from_fn(4, 2, |x, _| image::Rgba([x as u8, 0, 0, 255]));
+    let fitted = fit_cover(img.into(), 2, 2).unwrap();
+    assert_eq!(fitted.dimensions(), (2, 2));
+    assert_eq!(fitted[(0, 0)][0], 1);
+    assert_eq!(fitted[(1, 1)][0], 2);
+    assert!(load(std::path::Path::new("no-such-image.png"), (1920, 1080)).is_err());
+}
+#[test]
+fn rejects_invalid_dimensions_and_relative_files() {
+    assert!(Config::parse("wallpaper='relative.png'").is_err());
+    for (w, h) in [(0, 1), (4, 0), (8192, 8192)] {
+        assert!(fit_cover(image::DynamicImage::new_rgb8(1, 1), w, h).is_err());
+    }
+    let fitted = fit_cover(image::DynamicImage::new_rgb8(20, 80), 192, 108).unwrap();
+    assert_eq!(fitted.len(), 192 * 108 * 4);
+}
+
+#[test]
+fn reload_errors_name_the_invalid_field_not_the_private_value() {
+    let err = Config::parse("clock_position = 'private-value'").unwrap_err();
+    assert!(err.contains("clock_position"));
+    assert!(!err.contains("private-value"));
+}
+#[test]
+fn rejects_oversized_inputs_before_parsing() {
+    assert!(Config::parse(&" ".repeat(65537)).is_err());
+}

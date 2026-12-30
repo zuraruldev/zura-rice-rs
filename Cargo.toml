@@ -1,0 +1,30 @@
+[package]
+name = "zura-rice-rs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "tokio", "image-without-codecs", "wayland", "advanced-shaping", "crisp"] }
+iced_layershell = { version = "=0.19.1", default-features = false }
+system-tray = "=0.8.9"
+zbus = { version="5", default-features=false, features=["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+chrono = "0.4"
+serde = {version="1", features=["derive"]}
+toml = "1"
+tokio = {version="1", features=["time", "sync", "rt-multi-thread", "signal", "macros"]}
+wayland-client = "0.31"
+rustix = {version="1", features=["time"]}
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true
+
+# Standard softbuffer forces XRGB on Wayland, making even the hidden edge opaque.
+[patch.crates-io]
+softbuffer = { git = "https://github.com/MalpenZibo/softbuffer", rev = "8791db4844f58036bd25934f8133e11c31877933" }
+
+[dev-dependencies]
+wayland-protocols-wlr = {version="0.3",features=["client"]}
